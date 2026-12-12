@@ -1,7 +1,8 @@
 import asyncio
+import secrets
 import time
 
-from fastapi import APIRouter, WebSocket
+from fastapi import APIRouter, HTTPException, Request, Response, WebSocket
 from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
@@ -16,11 +17,29 @@ from ..settings import (
     ORIGINS,
     USER_MAX_TOKENS,
 )
-from .dependencies import get_generations
+from .dependencies import get_generations, require_account, require_origin
 from .schemas import WatchRequest, socket_payload
 
 router = APIRouter()
 guest_requests = {}
+socket_tickets: dict[str, tuple[float, str, str]] = {}
+
+
+@router.post("/api/socket-ticket")
+async def issue_socket_ticket(request: Request, response: Response):
+    require_origin(request)
+    require_account(request)
+    now = time.monotonic()
+    for key, (expiry, _, _) in list(socket_tickets.items()):
+        if expiry <= now:
+            del socket_tickets[key]
+    if len(socket_tickets) >= 1024:
+        raise HTTPException(429, "잠시 후 다시 연결해 주세요.")
+
+    ticket = secrets.token_urlsafe(32)
+    socket_tickets[ticket] = (now + 30, request.cookies[COOKIE], request.headers["origin"])
+    response.headers["Cache-Control"] = "no-store"
+    return {"ticket": ticket}
 
 
 def reserve_guest_request(address):
@@ -61,8 +80,8 @@ async def subscribe(ws, generation):
 @router.websocket("/api/chat")
 async def chat_socket(ws: WebSocket):
     generations = get_generations(ws)
-    account = accounts.session_account(ws.cookies.get(COOKIE))
-    if ws.headers.get("origin") not in ORIGINS:
+    origin = ws.headers.get("origin")
+    if origin not in ORIGINS:
         await ws.close(1008)
         return
     await ws.accept()
@@ -70,6 +89,15 @@ async def chat_socket(ws: WebSocket):
     try:
         raw = await asyncio.wait_for(ws.receive_text(), timeout=8)
         request = socket_payload.validate_json(raw)
+        token = ws.cookies.get(COOKIE)
+        if request.socket_ticket:
+            issued = socket_tickets.pop(request.socket_ticket, None)
+            token = issued[1] if issued and issued[0] > time.monotonic() and issued[2] == origin else None
+        account = accounts.session_account(token)
+        if request.socket_ticket and not account:
+            await ws.send_json({"type": "error", "message": "로그인 세션이 만료됐어요. 다시 로그인해 주세요."})
+            await ws.close(1008)
+            return
         if isinstance(request, WatchRequest):
             if not account:
                 await ws.close(1008)

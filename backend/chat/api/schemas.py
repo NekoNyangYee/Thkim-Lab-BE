@@ -14,14 +14,18 @@ class GuestMessage(BaseModel):
     content: str = Field(min_length=1, max_length=8000)
 
 
-class ChatRequest(BaseModel):
+class SocketRequest(BaseModel):
+    socket_ticket: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+class ChatRequest(SocketRequest):
     chat_id: UUID | None = None
     model_id: str | None = Field(default=None, min_length=1, max_length=64)
     content: str = Field(min_length=1, max_length=8000)
     history: list[GuestMessage] = Field(default_factory=list, max_length=16)
 
 
-class WatchRequest(BaseModel):
+class WatchRequest(SocketRequest):
     watch_chat_id: UUID
 
 

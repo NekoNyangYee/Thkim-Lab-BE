@@ -28,7 +28,7 @@ jobs:
             --tag "thkim-lab-chat:$GITHUB_SHA" backend
       - name: Smoke test the image
         run: |
-          docker run --detach --name neko-ci -p 127.0.0.1:18100:18100 \
+          docker run --detach --name neko-ci -p 127.0.0.1:18100:18100 -e SECURE_COOKIE=0 \
             --tmpfs /data:uid=65534,gid=65534,mode=0700 \
             "thkim-lab-chat:${GITHUB_SHA}" uvicorn chat.main:app --host 0.0.0.0 --port 18100
           trap 'docker logs neko-ci; docker rm -f neko-ci' EXIT
@@ -38,6 +38,7 @@ jobs:
             python3 -c 'import json, sys; m = json.load(sys.stdin); assert m["default_model_id"] in {item["id"] for item in m["models"]}'
           code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:18100/api/chats)
           test "$code" = 401
+          docker exec -i neko-ci python - < backend/tests/socket_ticket.py
       - name: Package the tested image
         if: github.ref == 'refs/heads/main'
         run: docker image save "thkim-lab-chat:${GITHUB_SHA}" | gzip -1 > backend-image.tar.gz

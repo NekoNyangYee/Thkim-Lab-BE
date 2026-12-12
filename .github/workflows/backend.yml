@@ -1,0 +1,89 @@
+name: Backend CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build ARM64 image
+        run: |
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "thkim-lab-chat:$GITHUB_SHA" backend
+      - name: Smoke test the image
+        run: |
+          docker run --detach --name neko-ci -p 127.0.0.1:18100:18100 \
+            --tmpfs /data:uid=65534,gid=65534,mode=0700 \
+            "thkim-lab-chat:${GITHUB_SHA}" uvicorn chat.main:app --host 0.0.0.0 --port 18100
+          trap 'docker logs neko-ci; docker rm -f neko-ci' EXIT
+          curl --fail --silent --show-error --max-time 2 --retry 12 --retry-all-errors --retry-delay 1 \
+            http://127.0.0.1:18100/api/health
+          curl --fail --silent --show-error http://127.0.0.1:18100/api/models | \
+            python3 -c 'import json, sys; m = json.load(sys.stdin); assert m["default_model_id"] in {item["id"] for item in m["models"]}'
+          code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:18100/api/chats)
+          test "$code" = 401
+      - name: Package the tested image
+        if: github.ref == 'refs/heads/main'
+        run: docker image save "thkim-lab-chat:${GITHUB_SHA}" | gzip -1 > backend-image.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: backend-image
+          path: backend-image.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: thkim-lab-backend-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: backend-image
+      - name: Publish the tested image for the Pi
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$head_sha" != "$GITHUB_SHA" ]]; then
+            echo "Skipping a superseded main commit."
+            exit 0
+          fi
+          release=neko-backend-production
+          asset="backend-$GITHUB_SHA.tar.gz"
+          mv backend-image.tar.gz "$asset"
+          if ! gh release view "$release" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$release" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --prerelease --latest=false --title "Neko backend deployment" \
+              --notes "Tested ARM64 image for the Raspberry Pi deployment service."
+          fi
+          gh release upload "$release" "$asset" --repo "$GITHUB_REPOSITORY" --clobber
+          old_assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$release" \
+            --jq ".assets[] | select(.name != \"$asset\" and (.name | test(\"^backend-[0-9a-f]{40}[.]tar[.]gz$\"))) | .id")
+          for old_id in $old_assets; do
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$old_id"
+          done

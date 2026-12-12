@@ -1,0 +1,9 @@
+*
+!Dockerfile
+!requirements.txt
+!main.py
+!storage.py
+!chat/
+!chat/**
+**/__pycache__/
+**/*.pyc

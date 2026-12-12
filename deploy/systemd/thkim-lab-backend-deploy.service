@@ -1,0 +1,15 @@
+[Unit]
+Description=Deploy the tested thkim-lab backend image
+Wants=network-online.target
+Requires=docker.service
+After=docker.service network-online.target
+RequiresMountsFor=/srv/nekochat
+
+[Service]
+Type=oneshot
+User=thkim
+WorkingDirectory=/home/thkim/apps/thkim-lab/.backend-cd
+ExecStart=/usr/bin/python3 /home/thkim/apps/thkim-lab/.backend-cd/pull-backend.py
+TimeoutStartSec=5min
+Nice=10
+UMask=0077

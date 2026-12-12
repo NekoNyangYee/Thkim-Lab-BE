@@ -1,0 +1,22 @@
+name: thkim-lab
+services:
+  chat:
+    build: ./backend
+    network_mode: host
+    restart: unless-stopped
+    cpus: 1.0
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    env_file: .env
+    volumes:
+      - chat-data:/data
+      - type: bind
+        source: ${FRONTEND_DIST:-../thkim-lab-frontend/dist}
+        target: /web
+        read_only: true
+volumes:
+  chat-data:

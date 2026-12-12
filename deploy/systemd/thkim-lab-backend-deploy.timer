@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a tested thkim-lab backend image
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=2min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

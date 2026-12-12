@@ -1,0 +1,8 @@
+services:
+  chat:
+    volumes:
+      - type: bind
+        source: ${CHAT_DATA_DIR:-/srv/nekochat/db}
+        target: /data
+        bind:
+          create_host_path: false

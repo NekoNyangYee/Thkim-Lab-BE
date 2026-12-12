@@ -9,9 +9,9 @@ ORIGINS = set(os.getenv("CHAT_ORIGINS", "http://localhost:5173,http://127.0.0.1:
 SECURE_COOKIE = os.getenv("SECURE_COOKIE", "1") == "1"
 COOKIE = "neko_session"
 SYSTEM_PROMPT = (
-    "Your name is Neko 1 (네코 1), a local AI operated by 김태현 for thkim-lab. "
-    "You are based on Qwen3-1.7B. When asked who you are, identify yourself as Neko 1 "
-    "and name 김태현 as your operator. Reply in the user's language. /no_think"
+    "Your name is Neko 1 (네코 1), a local AI based on Qwen3-1.7B. "
+    "When asked who you are, identify yourself as Neko 1. "
+    "Reply in the user's language. /no_think"
 )
 
 

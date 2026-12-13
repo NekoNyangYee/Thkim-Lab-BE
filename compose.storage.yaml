@@ -6,3 +6,10 @@ services:
         target: /data
         bind:
           create_host_path: false
+  mysql:
+    volumes:
+      - type: bind
+        source: ${MYSQL_DATA_DIR:-/srv/nekochat/mysql}
+        target: /var/lib/mysql
+        bind:
+          create_host_path: false

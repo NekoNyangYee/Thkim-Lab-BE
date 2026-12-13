@@ -1,12 +1,13 @@
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from pymysql.err import InterfaceError, OperationalError
 from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles
 
-from .api import auth, chats, socket
-from .repositories.database import init_db
+from .api import admin, auth, chats, socket
+from .repositories.database import connection, init_db
 from .services.generation import GenerationManager
 from .settings import CHAT_MODELS, DEFAULT_CHAT_MODEL, STATIC_DIR
 
@@ -25,7 +26,12 @@ def create_app() -> FastAPI:
     app.state.generations = GenerationManager()
 
     @app.get("/api/health")
-    async def health():
+    def health():
+        try:
+            with connection() as db:
+                db.execute("SELECT 1")
+        except (InterfaceError, OperationalError) as error:
+            raise HTTPException(503, "데이터베이스에 연결할 수 없어요.") from error
         return {"status": "ok", "model": DEFAULT_CHAT_MODEL.name}
 
     @app.get("/api/models")
@@ -39,6 +45,7 @@ def create_app() -> FastAPI:
         }
 
     app.include_router(auth.router)
+    app.include_router(admin.router)
     app.include_router(chats.router)
     app.include_router(socket.router)
 

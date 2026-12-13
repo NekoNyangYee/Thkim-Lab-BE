@@ -6,7 +6,7 @@ from starlette.responses import JSONResponse
 
 from ..repositories import accounts
 from ..repositories import chats as chat_repository
-from ..settings import COOKIE, DAILY_REQUESTS, SECURE_COOKIE, SESSION_SECONDS, USER_MAX_TOKENS
+from ..settings import COOKIE, SECURE_COOKIE, SESSION_SECONDS
 from .dependencies import require_origin
 from .schemas import Login
 
@@ -53,11 +53,11 @@ def me(request: Request):
         if request.cookies.get(COOKIE):
             response.delete_cookie(COOKIE, path="/api", secure=SECURE_COOKIE, httponly=True, samesite="strict")
         return response
-    user = account["role"] == "user"
+    daily_limit, max_tokens = accounts.effective_limits(account)
     return {
         "username": account["username"],
         "role": account["role"],
-        "daily_limit": DAILY_REQUESTS if user else None,
-        "used": chat_repository.used_today(account["id"]) if user else None,
-        "max_output_tokens": USER_MAX_TOKENS if user else None,
+        "daily_limit": daily_limit,
+        "used": chat_repository.used_today(account["id"]) if daily_limit is not None else None,
+        "max_output_tokens": max_tokens,
     }

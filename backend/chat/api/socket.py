@@ -15,7 +15,6 @@ from ..settings import (
     GUEST_HOURLY_REQUESTS,
     GUEST_MAX_TOKENS,
     ORIGINS,
-    USER_MAX_TOKENS,
 )
 from .dependencies import get_generations, require_account, require_origin
 from .schemas import WatchRequest, socket_payload
@@ -121,9 +120,9 @@ async def chat_socket(ws: WebSocket):
             await ws.close()
             return
         if account:
-            chat_id, error = chats.begin_chat(account, request.chat_id.hex if request.chat_id else None, request.content.strip())
+            chat_id, error, output_limit = chats.begin_chat(account, request.chat_id.hex if request.chat_id else None, request.content.strip())
             messages = chats.load_chat(account["id"], chat_id)["messages"] if chat_id else []
-            max_tokens = USER_MAX_TOKENS if account["role"] == "user" else -1
+            max_tokens = output_limit if output_limit is not None else -1
         else:
             chat_id = None
             address = ws.client.host if ws.client else "unknown"

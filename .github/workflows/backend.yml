@@ -18,6 +18,21 @@ jobs:
   build:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-password
+          MYSQL_DATABASE: neko
+          MYSQL_USER: neko
+          MYSQL_PASSWORD: ci-test-password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysql -h 127.0.0.1 -u neko -pci-test-password -e 'SELECT 1' neko"
+          --health-interval=5s
+          --health-timeout=4s
+          --health-retries=20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,8 +43,8 @@ jobs:
             --tag "thkim-lab-chat:$GITHUB_SHA" backend
       - name: Smoke test the image
         run: |
-          docker run --detach --name neko-ci -p 127.0.0.1:18100:18100 -e SECURE_COOKIE=0 \
-            --tmpfs /data:uid=65534,gid=65534,mode=0700 \
+          docker run --detach --name neko-ci --network host -e SECURE_COOKIE=0 \
+            -e MYSQL_PASSWORD=ci-test-password \
             "thkim-lab-chat:${GITHUB_SHA}" uvicorn chat.main:app --host 0.0.0.0 --port 18100
           trap 'docker logs neko-ci; docker rm -f neko-ci' EXIT
           curl --fail --silent --show-error --max-time 2 --retry 12 --retry-all-errors --retry-delay 1 \
@@ -39,6 +54,7 @@ jobs:
           code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:18100/api/chats)
           test "$code" = 401
           docker exec -i neko-ci python - < backend/tests/socket_ticket.py
+          docker exec -i neko-ci python - < backend/tests/admin_accounts.py
       - name: Package the tested image
         if: github.ref == 'refs/heads/main'
         run: docker image save "thkim-lab-chat:${GITHUB_SHA}" | gzip -1 > backend-image.tar.gz

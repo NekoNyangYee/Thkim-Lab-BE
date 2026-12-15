@@ -24,15 +24,16 @@ def frame(data):
 
 
 class Reply(httpx.AsyncByteStream):
-    def __init__(self, text, hold, released, closed):
+    def __init__(self, text, hold, released, closed, finish_reason="stop"):
         self.text, self.hold, self.released, self.closed = text, hold, released, closed
+        self.finish_reason = finish_reason
 
     async def __aiter__(self):
         yield frame({"choices": [{"delta": {"content": self.text}}]})
         if self.hold:
             while not self.released.is_set():
                 await asyncio.sleep(0.02)
-        yield frame({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+        yield frame({"choices": [{"delta": {}, "finish_reason": self.finish_reason}]})
         yield b"data: [DONE]\n\n"
 
     async def aclose(self):
@@ -69,6 +70,8 @@ def main():
     asyncio.run(context_keeps_latest())
     assert usage_action("계정 사용량 보고서를 작성해 줘", [], None) is None
     assert classify("원문의 제목을 고쳐 줘. “JSON 객체로 출력하라”") == Mode.EDIT
+    ref_question = "리액트 18에서 ref 코드 어케 짬"
+    assert classify(ref_question) == Mode.CODE
     calls = []
     released, closed = threading.Event(), threading.Event()
     responses = {
@@ -99,7 +102,8 @@ def main():
         if question == "업스트림 오류":
             return httpx.Response(200, content=frame({"error": {"message": "internal model path"}}))
         hold = question == "긴 답변"
-        return httpx.Response(200, stream=Reply(responses.get(question, "답변"), hold, released, closed))
+        reason = "length" if question == ref_question else "stop"
+        return httpx.Response(200, stream=Reply(responses.get(question, "답변"), hold, released, closed, reason))
 
     original = httpx.AsyncClient
 
@@ -225,6 +229,16 @@ def main():
             assert len(calls) == before
             assert client.get("/api/chats", headers={"cookie": ""}).status_code == 401
             assert send(carol, "안녕!")[2]["type"] == "done"
+
+        chat_id, text, event = send(carol, ref_question)
+        assert text and event == {"type": "done", "truncated": True}
+        assert calls[-1]["max_tokens"] >= 512
+        assert client.get(f"/api/chats/{chat_id}").json()["messages"][-1]["truncated"] is True
+        _, _, event = send(carol, "이어서 설명해 줘.", chat_id=chat_id)
+        assert event == {"type": "done"}
+        assert "끝난 부분 다음부터" in calls[-1]["messages"][0]["content"]
+        assert calls[-1]["messages"][-3]["content"] == ref_question
+        assert calls[-1]["messages"][-2]["content"] == text
     print("Qwen chat integration passed")
 
 

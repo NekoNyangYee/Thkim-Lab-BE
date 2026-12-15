@@ -3,11 +3,15 @@ import re
 
 import httpx
 
-from ..services.prompts import Mode, output_budget, prompt
+from ..services.prompts import CONTINUATION_POLICY, CONTINUATION_REQUEST, Mode, output_budget, prompt
 from ..settings import LLM_CONNECT_TIMEOUT_MS, LLM_REQUEST_TIMEOUT_MS
 
 
 class InputTooLong(ValueError):
+    pass
+
+
+class OutputLimitReached(Exception):
     pass
 
 
@@ -106,6 +110,7 @@ async def fit_context(provider, messages, system, max_tokens):
 async def sse_deltas(client, url, payload):
     finish = None
     has_text = False
+    done = False
     async with client.stream("POST", url + "/chat/completions", json=payload) as response:
         response.raise_for_status()
         data = []
@@ -118,9 +123,8 @@ async def sse_deltas(client, url, payload):
             raw = "\n".join(data)
             data.clear()
             if raw == "[DONE]":
-                if not has_text:
-                    raise ValueError("empty reply")
-                return
+                done = True
+                break
             event = json.loads(raw)
             if event.get("error"):
                 raise ValueError("upstream error")
@@ -135,13 +139,17 @@ async def sse_deltas(client, url, payload):
                 if content:
                     has_text = has_text or bool(content.strip())
                     yield content
-        if not has_text or not finish:
+        if not has_text or not (done or finish):
             raise ValueError("incomplete stream")
+        if finish == "length":
+            yield None  # The upstream reached its output budget after yielding partial text.
 
 
 async def stream_reply(messages, max_tokens, model, mode):
     text = messages[-1]["content"]
     system = "\n".join(filter(None, (prompt(mode, text), model.system_prompt)))
+    if len(messages) > 1 and messages[-2]["role"] == "assistant" and CONTINUATION_REQUEST.fullmatch(text):
+        system += "\n" + CONTINUATION_POLICY
     budget = min(model.max_output_tokens, output_budget(mode, text), max_tokens or model.max_output_tokens)
     timeout = httpx.Timeout(LLM_REQUEST_TIMEOUT_MS / 1000, connect=LLM_CONNECT_TIMEOUT_MS / 1000)
     async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
@@ -159,7 +167,11 @@ async def stream_reply(messages, max_tokens, model, mode):
             payload["response_format"] = {"type": "json_object"}
         buffered = ""
         mode_checked = False
+        truncated = False
         async for delta in sse_deltas(client, provider.url, payload):
+            if delta is None:
+                truncated = True
+                continue
             if mode_checked:
                 yield delta
                 continue
@@ -186,3 +198,5 @@ async def stream_reply(messages, max_tokens, model, mode):
             if candidate.startswith("{"):
                 parse_object(candidate)
             yield buffered
+        if truncated:
+            raise OutputLimitReached

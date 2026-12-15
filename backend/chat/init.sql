@@ -44,6 +44,11 @@ CREATE TABLE IF NOT EXISTS daily_usage (
     FOREIGN KEY (account_id) REFERENCES accounts(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS truncated_replies (
+    message_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+    FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS chat_requests (
     account_id BIGINT UNSIGNED NOT NULL,
     request_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,

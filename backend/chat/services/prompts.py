@@ -38,6 +38,11 @@ COMMON_POLICY = (
 )
 
 DETAILED = re.compile(r"상세|자세히|세부 계획|단계별.*계획|각 항목.*구체")
+CONTINUATION_REQUEST = re.compile(r"(?:계속(?:해\s*줘)?|이어서\s*(?:답변해|말해|설명해)(?:\s*줘)?)[.!?]?")
+CONTINUATION_POLICY = (
+    "직전 답변에서 끝난 부분 다음부터 이어 쓴다. 앞에서 끝낸 예제와 설명은 반복하지 않는다. "
+    "직전 코드 블록이 중간에 끊겼다면 그 블록만 완전하게 다시 작성한 뒤 남은 설명을 이어 간다."
+)
 QUOTED = re.compile(r"```[\s\S]*?```|“[^”]*”|‘[^’]*’|\"[^\"\n]*\"|`[^`]*`|^\s*>[^\n]*", re.M)
 DOCUMENT_CHECK = (
     "지정된 제목을 유지하고 나머지 제목에는 번호 대신 짧은 이름을 붙인다. "
@@ -69,14 +74,19 @@ def prompt(mode: Mode, text: str):
     return " ".join(filter(None, (COMMON_POLICY, rule)))
 
 
-def classify(text: str):
+def classify(text: str, history=()):
     request = QUOTED.sub(" ", text)
+    if CONTINUATION_REQUEST.fullmatch(request) and history and history[-1]["role"] == "assistant":
+        previous = next((message["content"] for message in reversed(history)
+                         if message["role"] == "user" and not CONTINUATION_REQUEST.fullmatch(message["content"])), "")
+        previous_mode = classify(previous)
+        return Mode.GENERAL if previous_mode in {Mode.JSON, Mode.SHORT} else previous_mode
     options = (
         (Mode.JSON, r"json\s*(?:객체|형식|스키마)|json\s*(?:으로|만)"),
         (Mode.TABLE, r"표만|마크다운 표|(?:표로|표를)\s*(?:정리|작성|만들)"),
         (Mode.EDIT, r"지워|지운|삭제|교체|양식 유지|대체해|바꾸고|고쳐\s*줘|수정해"),
         (Mode.SHORT, r"문장|조건만|한\s*줄|짧게\s*(?:답|설명)|간단히\s*답"),
-        (Mode.CODE, r"(?:코드|스크립트|함수)(?:를|로)?\s*(?:작성|구현|만들|써)|코딩|코드\s*예시"),
+        (Mode.CODE, r"(?:코드|스크립트|함수)(?:를|로)?\s*(?:(?:어떻게|어케|어캐|어떡해)\s*)?(?:작성|구현|만들|써|짜|짬|짤)|코딩|코드\s*예시"),
         (Mode.DESIGN, r"(?:디자인|화면|UI|레이아웃)(?:을|를)?\s*(?:설계|디자인|시안|만들)"),
         (Mode.DOCUMENT, r"문서|계획서|계획안|안내문|공지|안내를\s*써|기획안|제안서|보고서|보고해\s*줘|안내해|인수인계\s*메모|초안|현황.*계획|기획.*제안"),
     )

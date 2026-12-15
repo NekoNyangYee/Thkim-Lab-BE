@@ -3,7 +3,7 @@ import logging
 from collections import deque
 from contextlib import aclosing
 
-from ..integrations.llm import InputTooLong, stream_reply
+from ..integrations.llm import InputTooLong, OutputLimitReached, stream_reply
 from ..repositories import chats
 from ..settings import LLM_MAX_QUEUE, LLM_REQUEST_TIMEOUT_MS
 
@@ -133,6 +133,7 @@ class GenerationManager:
         messages, max_tokens, model, mode, regenerate = generation.work
         result = {"type": "done"}
         completed = False
+        truncated = False
         try:
             if generation.stopping:
                 return
@@ -142,6 +143,10 @@ class GenerationManager:
                         generation.text += delta
                         generation.notify()
             completed = True
+        except OutputLimitReached:
+            truncated = True
+            completed = True
+            result["truncated"] = True
         except asyncio.CancelledError:
             pass
         except InputTooLong:
@@ -152,7 +157,7 @@ class GenerationManager:
         finally:
             try:
                 if generation.chat_id and generation.text.strip() and (completed or not regenerate):
-                    chats.save_reply(generation.chat_id, generation.text, replace=regenerate)
+                    chats.save_reply(generation.chat_id, generation.text, replace=regenerate, truncated=truncated)
             except Exception:
                 logger.exception("Could not save model reply")
                 result = {"type": "error", "message": "응답을 저장하지 못했어요."}

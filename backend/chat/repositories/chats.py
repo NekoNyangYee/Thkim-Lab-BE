@@ -26,10 +26,17 @@ def load_chat(account_id, chat_id, *, context_limit=None):
                 (chat_id, context_limit),
             ).fetchall())
         else:
-            messages = db.execute(
-                "SELECT role, content FROM messages WHERE chat_id = %s ORDER BY id", (chat_id,)
-            )
-        return {**dict(chat), "messages": [dict(row) for row in messages]}
+            messages = db.execute("""
+                SELECT m.role, m.content, t.message_id IS NOT NULL AS truncated
+                FROM messages m LEFT JOIN truncated_replies t ON t.message_id = m.id
+                WHERE m.chat_id = %s ORDER BY m.id
+            """, (chat_id,))
+        history = []
+        for row in messages:
+            if row.pop("truncated", False):
+                row["truncated"] = True
+            history.append(row)
+        return {**dict(chat), "messages": history}
 
 
 def delete_chat(account_id, chat_id):
@@ -118,9 +125,10 @@ def begin_chat(account, chat_id, content, request_id=None, fingerprint=None, *, 
         return chat_id, None, max_tokens, False
 
 
-def save_reply(chat_id, content, replace=False):
+def save_reply(chat_id, content, replace=False, *, truncated=False):
     if content:
         with connection() as db:
+            message_id = None
             if replace:
                 if not db.execute("SELECT id FROM chats WHERE id = %s FOR UPDATE", (chat_id,)).fetchone():
                     return
@@ -129,8 +137,19 @@ def save_reply(chat_id, content, replace=False):
                 """, (chat_id,)).fetchone()
                 if latest and latest["role"] == "assistant":
                     db.execute("UPDATE messages SET content = %s WHERE id = %s", (content, latest["id"]))
+                    message_id = latest["id"]
+            if message_id is None:
+                inserted = db.execute("""
+                    INSERT INTO messages(chat_id, role, content)
+                    SELECT id, 'assistant', %s FROM chats WHERE id = %s
+                """, (content, chat_id))
+                if not inserted.rowcount:
                     return
-            db.execute("""
-                INSERT INTO messages(chat_id, role, content)
-                SELECT id, 'assistant', %s FROM chats WHERE id = %s
-            """, (content, chat_id))
+                message_id = inserted.lastrowid
+            if truncated:
+                db.execute("""
+                    INSERT INTO truncated_replies(message_id) VALUES (%s)
+                    ON DUPLICATE KEY UPDATE message_id = message_id
+                """, (message_id,))
+            elif replace:
+                db.execute("DELETE FROM truncated_replies WHERE message_id = %s", (message_id,))

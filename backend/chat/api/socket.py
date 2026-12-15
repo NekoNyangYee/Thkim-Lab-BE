@@ -235,8 +235,8 @@ async def chat_socket(ws: WebSocket):
             await ws.close()
             return
 
+        mode = request.mode or classify(content, messages)
         messages.append({"role": "user", "content": content})
-        mode = request.mode or classify(content)
         started = generations.start(
             account_id, chat_id, address, request_id, messages, max_tokens, model, mode, request.regenerate
         )

@@ -16,7 +16,7 @@ def main():
     admin_password = issue_account("panel-test-admin", "admin")
     output_limits = []
 
-    async def reply(messages, max_tokens, model):
+    async def reply(messages, max_tokens, model, mode):
         output_limits.append(max_tokens)
         yield "hello"
 

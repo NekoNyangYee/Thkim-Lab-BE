@@ -1,46 +1,79 @@
 import asyncio
 import logging
+from collections import deque
+from contextlib import aclosing
 
-from ..integrations.llm import stream_reply
+from ..integrations.llm import InputTooLong, stream_reply
 from ..repositories import chats
-from ..settings import ChatModel
+from ..settings import LLM_MAX_QUEUE, LLM_REQUEST_TIMEOUT_MS
 
 logger = logging.getLogger(__name__)
 
 
 class Generation:
-    def __init__(self, account_id, chat_id):
+    def __init__(self, manager, account_id, chat_id, address, request_id, work):
+        self.manager = manager
         self.account_id = account_id
         self.chat_id = chat_id
+        self.address = address
+        self.request_id = request_id
+        self.work = work
         self.text = ""
         self.terminal = None
+        self.state = {"type": "queued", "position": 1}
         self.changed = asyncio.Event()
         self.task = None
         self.started = False
         self.stopping = False
+        self.watchers = 0
+        self.disconnect_timer = None
 
-    def publish(self, event):
-        if event["type"] == "delta":
-            self.text += event["text"]
-        else:
-            self.terminal = event
+    def notify(self):
         previous = self.changed
         self.changed = asyncio.Event()
         previous.set()
 
+    def set_state(self, state):
+        self.state = state
+        self.notify()
+
     def stop(self):
-        if self.stopping:
+        if self.stopping or self.terminal:
             return
         self.stopping = True
-        if self.started and self.task:
+        if self in self.manager.pending:
+            self.manager.pending.remove(self)
+            self.finish({"type": "done"})
+            self.manager.update_queue()
+        elif self.started:
             self.task.cancel()
+
+    def finish(self, result):
+        self.terminal = result
+        if self.disconnect_timer:
+            self.disconnect_timer.cancel()
+        self.notify()
+
+    def attach(self):
+        self.watchers += 1
+        if self.disconnect_timer:
+            self.disconnect_timer.cancel()
+            self.disconnect_timer = None
+
+    def detach(self):
+        self.watchers -= 1
+        if not self.watchers and not self.terminal:
+            self.disconnect_timer = asyncio.get_running_loop().call_later(2 if self.account_id else 0, self.stop)
 
     async def events(self):
         position = 0
+        state = None
         while True:
             changed = self.changed
             text, terminal = self.text, self.terminal
-            # Each connection reads from its own cursor. A new watcher receives the full reply so far.
+            if state != self.state and not terminal:
+                state = self.state
+                yield state
             if len(text) > position:
                 yield {"type": "delta", "text": text[position:]}
                 position = len(text)
@@ -53,45 +86,76 @@ class Generation:
 class GenerationManager:
     def __init__(self):
         self.active: Generation | None = None
+        self.pending = deque()
+        self.closing = False
+
+    def jobs(self):
+        if self.active:
+            yield self.active
+        yield from self.pending
 
     def find(self, account_id, chat_id):
-        generation = self.active
-        if generation and generation.account_id == account_id and generation.chat_id == chat_id:
-            return generation
-        return None
+        return next((job for job in self.jobs() if job.account_id == account_id and job.chat_id == chat_id), None)
 
-    def start(self, account_id, chat_id, messages, max_tokens, model: ChatModel):
-        generation = Generation(account_id, chat_id)
-        self.active = generation
-        generation.task = asyncio.create_task(self._run(generation, messages, max_tokens, model))
+    def busy(self, account_id, address):
+        return any(job.account_id == account_id and (account_id is not None or job.address == address) for job in self.jobs())
+
+    def full(self):
+        return self.closing or (self.active is not None and len(self.pending) >= LLM_MAX_QUEUE)
+
+    def start(self, account_id, chat_id, address, request_id, messages, max_tokens, model, mode, regenerate):
+        generation = Generation(self, account_id, chat_id, address, request_id,
+                                (messages, max_tokens, model, mode, regenerate))
+        self.pending.append(generation)
+        self.advance()
         return generation
 
-    async def shutdown(self):
-        generation = self.active
-        if generation:
-            generation.stop()
-            if generation.task:
-                await generation.task
+    def update_queue(self):
+        for index, job in enumerate(self.pending, 1):
+            job.set_state({"type": "queued", "position": index})
 
-    async def _run(self, generation, messages, max_tokens, model: ChatModel):
+    def advance(self):
+        if not self.closing and self.active is None and self.pending:
+            self.active = self.pending.popleft()
+            self.active.set_state({"type": "generating"})
+            self.active.task = asyncio.create_task(self._run(self.active))
+        self.update_queue()
+
+    async def shutdown(self):
+        self.closing = True
+        for generation in list(self.jobs()):
+            generation.stop()
+        if self.active:
+            await self.active.task
+
+    async def _run(self, generation):
         generation.started = True
+        messages, max_tokens, model, mode, regenerate = generation.work
         result = {"type": "done"}
+        completed = False
         try:
             if generation.stopping:
-                raise asyncio.CancelledError
-            async for delta in stream_reply(messages, max_tokens, model):
-                generation.publish({"type": "delta", "text": delta})
+                return
+            async with asyncio.timeout(LLM_REQUEST_TIMEOUT_MS / 1000):
+                async with aclosing(stream_reply(messages, max_tokens, model, mode)) as upstream:
+                    async for delta in upstream:
+                        generation.text += delta
+                        generation.notify()
+            completed = True
         except asyncio.CancelledError:
             pass
+        except InputTooLong:
+            result = {"type": "error", "message": "입력이 모델의 문맥 한도를 넘었어요. 문서를 여러 부분으로 나눠 보내 주세요."}
         except Exception as exc:
             logger.warning("Model stream failed (%s)", type(exc).__name__)
-            result = {"type": "error", "message": "모델 응답을 끝까지 받지 못했어요. 다시 시도해 주세요."}
+            result = {"type": "error", "message": "모델 응답을 완료하지 못했어요. 잠시 후 다시 시도해 주세요."}
         finally:
             try:
-                if generation.chat_id and generation.text.strip():
-                    chats.save_reply(generation.chat_id, generation.text)
+                if generation.chat_id and generation.text.strip() and (completed or not regenerate):
+                    chats.save_reply(generation.chat_id, generation.text, replace=regenerate)
             except Exception:
                 logger.exception("Could not save model reply")
-                result = {"type": "error", "message": "답변을 저장하지 못했어요."}
-            generation.publish(result)
+                result = {"type": "error", "message": "응답을 저장하지 못했어요."}
+            generation.finish(result)
             self.active = None
+            self.advance()

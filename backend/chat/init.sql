@@ -43,3 +43,12 @@ CREATE TABLE IF NOT EXISTS daily_usage (
     PRIMARY KEY (account_id, day),
     FOREIGN KEY (account_id) REFERENCES accounts(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS chat_requests (
+    account_id BIGINT UNSIGNED NOT NULL,
+    request_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    chat_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    fingerprint CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    PRIMARY KEY (account_id, request_id),
+    FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

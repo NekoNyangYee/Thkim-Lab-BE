@@ -55,6 +55,7 @@ jobs:
           test "$code" = 401
           docker exec -i neko-ci python - < backend/tests/socket_ticket.py
           docker exec -i neko-ci python - < backend/tests/admin_accounts.py
+          docker exec -i neko-ci python - < backend/tests/qwen_chat.py
       - name: Package the tested image
         if: github.ref == 'refs/heads/main'
         run: docker image save "thkim-lab-chat:${GITHUB_SHA}" | gzip -1 > backend-image.tar.gz

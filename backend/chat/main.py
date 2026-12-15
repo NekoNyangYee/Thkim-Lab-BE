@@ -9,7 +9,7 @@ from starlette.staticfiles import StaticFiles
 from .api import admin, auth, chats, socket
 from .repositories.database import connection, init_db
 from .services.generation import GenerationManager
-from .settings import CHAT_MODELS, DEFAULT_CHAT_MODEL, STATIC_DIR
+from .settings import CHAT_ALLOW_GUESTS, CHAT_MODELS, DEFAULT_CHAT_MODEL, GUEST_HOURLY_REQUESTS, STATIC_DIR
 
 
 @asynccontextmanager
@@ -38,6 +38,8 @@ def create_app() -> FastAPI:
     async def models():
         return {
             "default_model_id": DEFAULT_CHAT_MODEL.id,
+            "allow_guests": CHAT_ALLOW_GUESTS,
+            "guest_hourly_limit": GUEST_HOURLY_REQUESTS if CHAT_ALLOW_GUESTS else None,
             "models": [
                 model.model_dump(include={"id", "name", "description"}, exclude_none=True)
                 for model in CHAT_MODELS.values()

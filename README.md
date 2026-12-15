@@ -1,6 +1,6 @@
 # thkim-lab-backend
 
-Neko 1의 FastAPI 서버입니다. Raspberry Pi에서 실행 중인 llama.cpp에 연결해 WebSocket으로 답변을 전송하고 MySQL에 계정별 대화를 저장합니다.
+Neko의 FastAPI 서버입니다. Raspberry Pi의 llama.cpp에서 Qwen3-4B-Instruct-2507을 실행하며, 답변은 WebSocket으로 전송하고 계정별 대화는 MySQL에 저장합니다.
 
 ## 백엔드 구조
 
@@ -10,9 +10,9 @@ backend/
 │   ├── main.py        # FastAPI 앱 구성, 시작·종료 처리, 정적 프론트엔드
 │   ├── settings.py    # 환경변수와 기본값
 │   ├── api/           # 인증·대화 HTTP 라우트, WebSocket, 요청 스키마
-│   ├── services/      # 답변 생성 태스크, 구독용 이벤트, 중단 처리
+│   ├── services/      # 프롬프트, 사용량, 생성 대기열과 중단 처리
 │   ├── integrations/  # llama.cpp 스트리밍 클라이언트
-│   ├── repositories/  # SQLite 연결·스키마, 계정·세션, 대화·사용량
+│   ├── repositories/  # MySQL 연결, 계정·세션, 대화·사용량
 │   └── cli.py         # 계정 발급 명령
 ├── main.py            # 기존 uvicorn main:app 호환
 ├── storage.py         # 기존 python storage.py 명령 호환
@@ -70,9 +70,9 @@ Compose 프로젝트 이름은 thkim-lab이며 운영 데이터는 MySQL에 저�
 
 ## 게스트 채팅
 
-비로그인 사용자는 /api/chat으로 대화할 수 있습니다. 게스트의 질문, 답변, 맥락은 DB에 저장하지 않습니다. 계정 기록 API는 로그인한 사용자만 이용할 수 있습니다.
+비로그인 사용자는 기본적으로 IP당 시간당 3회 체험할 수 있습니다. 마지막 체험 답변이 끝나면 채팅창에 로그인 버튼이 표시됩니다. 게스트 전체 시간당 한도는 60회이며 응답당 최대 384토큰입니다. 계정 사용량과 저장된 대화는 로그인한 사용자만 조회할 수 있고 게스트 대화는 저장하지 않습니다.
 
-기본 한도는 IP당 시간당 10회, 게스트 전체 시간당 60회, 응답당 384토큰입니다. GUEST_HOURLY_REQUESTS, GUEST_GLOBAL_HOURLY_REQUESTS, GUEST_MAX_TOKENS로 조정합니다.
+기존 운영 `.env`에 게스트 설정이 있다면 `CHAT_ALLOW_GUESTS=1`, `GUEST_HOURLY_REQUESTS=3`을 명시해 기존 값을 갱신합니다. `GUEST_GLOBAL_HOURLY_REQUESTS`와 `GUEST_MAX_TOKENS`로 게스트 전체 한도와 출력 상한을 조정할 수 있습니다.
 
 ## 파이 저장 공간과 리소스
 
@@ -82,6 +82,52 @@ FastAPI 컨테이너의 한도는 CPU 1코어, 메모리 512MiB입니다. llama.
 
 ## 채팅 모델 목록
 
-기본 모델은 Neko 1입니다. 모델을 추가하려면 .env의 LLM_MODELS에 JSON 배열을 설정한 뒤 백엔드를 재생성합니다. 각 항목의 id는 고유하게 사용하고 name은 메뉴에 표시합니다. base_url은 OpenAI 호환 API의 /v1 주소, upstream_model은 해당 서버의 모델 ID입니다. system_prompt와 disable_thinking은 선택 사항입니다. 첫 번째 항목이 기본 모델입니다.
+기본 모델은 `neko-4b`입니다. `LLM_MODELS`를 설정하면 배열의 첫 모델이 기본 모델이 되며 개별 모델에 `provider`, `base_url`, `upstream_model`, `context_size`, `max_output_tokens`, `temperature`, `json_object`, `system_prompt`, `disable_thinking`을 지정할 수 있습니다. 공개 모델 목록에는 표시 이름, 설명, 공개 ID만 포함됩니다.
 
-    LLM_MODELS='[{"id":"neko-1","name":"Neko 1","base_url":"http://127.0.0.1:18090/v1","upstream_model":"qwen3-1.7b","disable_thinking":true}]'
+### Qwen3-4B 전환
+
+- `LLM_PROVIDER=llamacpp`는 `/apply-template` 및 `/tokenize`로 문맥 길이를 계산합니다. `openai-compatible`은 해당 엔드포인트가 없는 서버용이며 보수적으로 UTF-8 바이트를 기준으로 예산을 잡습니다.
+- `LLM_CONTEXT_SIZE=4096`, `LLM_MAX_OUTPUT_TOKENS=1024`, `LLM_TEMPERATURE=0.2`가 기본값입니다. 유형별 응답 예산과 계정·게스트 한도 중 가장 낮은 값을 적용합니다. `LLM_JSON_OBJECT=1`은 llama.cpp의 JSON 객체 모드를 활성화합니다. 서버 버전이 이를 지원하지 않으면 `0`으로 설정할 수 있으며 백엔드 JSON 검증은 계속 적용됩니다.
+- 기존 Compose의 `chat`은 Linux 호스트 네트워크를 사용하므로 Pi에서 백엔드 프로세스와 컨테이너 모두 `http://127.0.0.1:18184/v1`로 연결합니다. 모델 컨테이너의 `8080/tcp`는 호스트의 `127.0.0.1:18184`에만 매핑합니다. 이 구성은 별도 네트워크 연결 단계 없이 컨테이너 재생성 후에도 유지됩니다. MySQL은 기존 루프백 포트와 볼륨을 사용합니다.
+- 추론은 단일 Uvicorn 프로세스에서 동시에 한 건만 시작합니다. Pi의 기존 진입점은 루프백 `18100`에서 워커 한 개로 실행됩니다. 모델 서버도 `-np 1`로 실행합니다. `LLM_MAX_QUEUE`의 기본값은 4이며 `0`이면 대기 없이 거절합니다. 여러 백엔드 프로세스가 모델을 공유할 경우 단일 백엔드로 라우팅해야 이 대기열의 전역 순서와 용량이 유지됩니다.
+- 모델 요청은 대기열에 접수하는 시점에 기존 일일 횟수를 차감합니다. 접수 이후 취소 또는 실패도 같은 기준을 따릅니다. 새 프론트엔드는 연결 재시도에 동일한 `request_id`를 사용하며, 서버가 계정 범위에서 이를 저장해 중복 차감을 방지합니다. 명시적 재생성은 새 모델 요청으로 차감하고 성공하면 마지막 답변을 교체합니다.
+- 계정 사용량 조회에는 모델 호출과 횟수 차감이 없습니다. `/api/me`는 오늘 사용 횟수, 일일 제한, 남은 횟수, 한국 시간 기준 초기화 시각, 권한 및 응답당 계정 상한을 제공합니다. `default_model_output_cap`은 계정과 기본 모델의 상한 중 낮은 값입니다. DB에는 누적 토큰 잔량과 별도 구독 요금제 필드가 없습니다.
+
+### Pi 적용과 롤백
+
+1. 기존 `.env`, 프론트엔드 `dist`, 백엔드 이미지 태그를 백업합니다. 현재 Pi에서 사용하는 Compose 파일 조합과 데이터 경로를 확인합니다. 아래 예시는 운영 스토리지 오버레이를 사용하는 경우입니다.
+
+   ```bash
+   compose=(docker compose -f compose.yaml -f compose.storage.yaml)
+   previous=$(docker inspect --format '{{.Image}}' "$("${compose[@]}" ps -q chat)")
+   docker tag "$previous" thkim-lab-chat:pre-qwen4b
+   ```
+2. 기존 `.env`에서 `LLM_URL=http://127.0.0.1:18184/v1`, `LLM_MODEL=neko-4b`, `LLM_PROVIDER=llamacpp`를 지정합니다. 이전 모델을 가리키는 `LLM_MODELS`가 있으면 제거하거나 갱신합니다. 기존 비밀번호와 데이터 경로 설정은 유지합니다.
+3. 변경한 소스로 프론트엔드를 빌드하고 Pi의 `FRONTEND_DIST` 경로에 결과를 배치합니다.
+
+   ```bash
+   pnpm install --frozen-lockfile
+   pnpm build
+   ```
+
+4. Pi의 백엔드 디렉터리에서 모델과 토크나이저를 먼저 확인하고 백엔드만 재생성합니다. 릴리스 타이머와 수동 배포를 동시에 실행하는 환경에서는 수동 검증 동안 타이머를 중지한 뒤 검증 후 다시 시작합니다.
+
+   ```bash
+   bash deploy/check-neko-model.sh
+   docker compose -f compose.yaml -f compose.storage.yaml up -d --no-deps --build chat
+   curl -fsS http://127.0.0.1:18100/api/models
+   curl -fsS http://127.0.0.1:18100/api/health
+   curl -fsS http://127.0.0.1:18184/v1/models
+   ```
+
+5. 서비스에서 로그인하여 문서 수정, 생성 중지, 대기열, 사용량 갱신을 확인합니다. 롤백할 때는 백업한 환경설정과 프론트엔드를 복원하고, 이전 설정이 중지된 1.7B 서버를 가리키면 기존 운영 절차로 해당 서버를 복구합니다. 다음 명령은 백업 이미지로 `chat`만 재생성합니다. DB 볼륨과 모델 가중치는 유지합니다.
+
+   ```bash
+   docker tag thkim-lab-chat:pre-qwen4b thkim-lab-chat:latest
+   docker compose -f compose.yaml -f compose.storage.yaml up -d --no-deps --no-build --pull never --force-recreate chat
+   curl -fsS http://127.0.0.1:18100/api/health
+   ```
+
+### 테스트
+
+백엔드 CI는 ARM64 Docker 이미지를 빌드해 소켓 티켓, 관리자 정책, Qwen 채팅 통합 테스트를 실행합니다. 로컬에서는 별도의 테스트 DB와 `SECURE_COOKIE=0`을 설정하고 `backend` 디렉터리에서 `PYTHONPATH=. python tests/qwen_chat.py`로 실행할 수 있습니다. 테스트는 추론 응답을 모의 처리하고 실제 DB와 WebSocket을 사용합니다.

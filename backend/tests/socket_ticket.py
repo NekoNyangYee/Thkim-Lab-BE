@@ -1,4 +1,5 @@
 import json
+import os
 from uuid import uuid4
 
 import httpx
@@ -8,11 +9,11 @@ from chat.repositories.accounts import issue_account
 
 
 ORIGIN = "http://localhost:5173"
-BASE_URL = "http://127.0.0.1:18100"
+BASE_URL = os.getenv("TEST_CHAT_BASE_URL", "http://127.0.0.1:18100")
 
 
 def watch(ticket):
-    with connect("ws://127.0.0.1:18100/api/chat", origin=ORIGIN) as socket:
+    with connect("ws" + BASE_URL.removeprefix("http") + "/api/chat", origin=ORIGIN) as socket:
         socket.send(json.dumps({"watch_chat_id": str(uuid4()), "socket_ticket": ticket}))
         return json.loads(socket.recv(timeout=5))["type"]
 

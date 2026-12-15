@@ -1,4 +1,8 @@
 import asyncio
+import hashlib
+import json
+import logging
+import math
 import secrets
 import time
 
@@ -8,6 +12,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from ..repositories import accounts, chats
 from ..settings import (
+    CHAT_ALLOW_GUESTS,
     CHAT_MODELS,
     COOKIE,
     DEFAULT_CHAT_MODEL,
@@ -16,10 +21,13 @@ from ..settings import (
     GUEST_MAX_TOKENS,
     ORIGINS,
 )
+from ..services.prompts import classify
+from ..services.usage import usage_action, usage_reply
 from .dependencies import get_generations, require_account, require_origin
 from .schemas import WatchRequest, socket_payload
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 guest_requests = {}
 socket_tickets: dict[str, tuple[float, str, str]] = {}
 
@@ -41,27 +49,36 @@ async def issue_socket_ticket(request: Request, response: Response):
     return {"ticket": ticket}
 
 
-def reserve_guest_request(address):
+def reserve_guest_request(address) -> tuple[bool, int]:
     now = time.monotonic()
     for key, (expiry, _) in list(guest_requests.items()):
         if expiry <= now:
             del guest_requests[key]
     global_expiry, total = guest_requests.get(None, (now + 3600, 0))
     expiry, used = guest_requests.get(address, (now + 3600, 0))
-    if used >= GUEST_HOURLY_REQUESTS or total >= GUEST_GLOBAL_HOURLY_REQUESTS:
-        return False
-    guest_requests[address] = (expiry, used + 1)
-    guest_requests[None] = (global_expiry, total + 1)
-    return True
+    accepted = used < GUEST_HOURLY_REQUESTS and total < GUEST_GLOBAL_HOURLY_REQUESTS
+    if accepted:
+        used += 1
+        total += 1
+        guest_requests[address] = (expiry, used)
+        guest_requests[None] = (global_expiry, total)
+    retry_at = max(
+        expiry if used >= GUEST_HOURLY_REQUESTS else now,
+        global_expiry if total >= GUEST_GLOBAL_HOURLY_REQUESTS else now,
+    )
+    return accepted, math.ceil(retry_at - now)
 
 
-async def forward_events(ws, generation):
+async def forward_events(ws, generation, queue_events):
     async for event in generation.events():
+        if not queue_events and event["type"] in {"queued", "generating"}:
+            continue
         await ws.send_json(event)
 
 
-async def subscribe(ws, generation):
-    forward = asyncio.create_task(forward_events(ws, generation))
+async def subscribe(ws, generation, queue_events):
+    generation.attach()
+    forward = asyncio.create_task(forward_events(ws, generation, queue_events))
     receive = asyncio.create_task(ws.receive())
     try:
         finished, _ = await asyncio.wait((forward, receive), return_when=asyncio.FIRST_COMPLETED)
@@ -71,9 +88,35 @@ async def subscribe(ws, generation):
         elif receive.result()["type"] != "websocket.disconnect":
             await ws.close(1008)
     finally:
+        generation.detach()
         forward.cancel()
         receive.cancel()
         await asyncio.gather(forward, receive, return_exceptions=True)
+
+
+async def reject(ws, message, code=1000, *, guest_retry_after=0):
+    event = {"type": "error", "message": message}
+    if guest_retry_after:
+        event["guest_retry_after"] = guest_retry_after
+    await ws.send_json(event)
+    await ws.close(code)
+
+
+async def replay(ws, generations, account_id, accepted, fingerprint, request_id, queue_events):
+    if accepted["fingerprint"] != fingerprint:
+        await reject(ws, "요청 식별자가 이미 사용됐어요.")
+        return
+    chat_id = accepted["chat_id"]
+    if not chats.load_chat(account_id, chat_id, context_limit=0):
+        await reject(ws, "대화를 찾을 수 없어요.")
+        return
+    generation = generations.find(account_id, chat_id)
+    await ws.send_json({"type": "chat", "id": chat_id, "replayed": True})
+    if generation and generation.request_id == request_id:
+        await subscribe(ws, generation, queue_events)
+    else:
+        await ws.send_json({"type": "done"})
+        await ws.close()
 
 
 @router.websocket("/api/chat")
@@ -84,7 +127,7 @@ async def chat_socket(ws: WebSocket):
         await ws.close(1008)
         return
     await ws.accept()
-    guest_generation = None
+    started = None
     try:
         raw = await asyncio.wait_for(ws.receive_text(), timeout=8)
         request = socket_payload.validate_json(raw)
@@ -106,49 +149,109 @@ async def chat_socket(ws: WebSocket):
                 await ws.send_json({"type": "done"})
                 await ws.close()
             else:
-                await subscribe(ws, generation)
+                await subscribe(ws, generation, request.queue_events)
             return
-        if not request.content.strip():
+        content = request.content.strip()
+        if not content:
             raise ValueError("empty prompt")
+        if not account and (not CHAT_ALLOW_GUESTS or request.chat_id or request.regenerate):
+            await reject(ws, "로그인이 필요해요.", 1008)
+            return
         model = CHAT_MODELS.get(request.model_id) if request.model_id else DEFAULT_CHAT_MODEL
+        if model is None and request.model_id == "neko-1":
+            model = DEFAULT_CHAT_MODEL
         if model is None:
-            await ws.send_json({"type": "error", "message": "사용할 수 없는 모델이에요. 다른 모델을 선택해 주세요."})
-            await ws.close(1008)
+            await reject(ws, "사용할 수 없는 모델이에요.", 1008)
             return
-        if generations.active:
-            await ws.send_json({"type": "error", "message": "다른 요청에 답변하고 있어요. 잠시 후 다시 시도해 주세요."})
-            await ws.close()
+
+        account_id = account["id"] if account else None
+        address = ws.client.host if ws.client else "unknown"
+        chat_id = request.chat_id.hex if request.chat_id else None
+        request_id = request.request_id.hex if request.request_id else None
+        fingerprint = hashlib.sha256(json.dumps(
+            [chat_id, content, model.id, request.mode, request.regenerate], ensure_ascii=False
+        ).encode()).hexdigest() if request_id and account else None
+        if fingerprint:
+            accepted = chats.accepted_request(account_id, request_id)
+            if accepted:
+                await replay(ws, generations, account_id, accepted, fingerprint, request_id, request.queue_events)
+                return
+
+        messages = []
+        if chat_id:
+            chat = chats.load_chat(account_id, chat_id, context_limit=256)
+            if not chat:
+                await reject(ws, "대화를 찾을 수 없어요.")
+                return
+            messages = chat["messages"]
+        elif not account:
+            messages = [message.model_dump() for message in request.history]
+        if request.regenerate:
+            if not chat_id:
+                await reject(ws, "다시 생성할 질문을 찾을 수 없어요.")
+                return
+            while messages and messages[-1]["role"] == "assistant":
+                messages.pop()
+            if not messages or messages[-1]["content"] != content:
+                await reject(ws, "다시 생성할 질문을 찾을 수 없어요.")
+                return
+            messages.pop()
+
+        action = usage_action(content, messages, request.mode)
+        if generations.busy(account_id, address):
+            await reject(ws, "이미 처리 중인 요청이 있어요.")
             return
+        if not action and generations.full():
+            await reject(ws, "대기열이 가득 찼어요. 잠시 후 다시 시도해 주세요.")
+            return
+        guest_retry_after = 0
         if account:
-            chat_id, error, output_limit = chats.begin_chat(account, request.chat_id.hex if request.chat_id else None, request.content.strip())
-            messages = chats.load_chat(account["id"], chat_id)["messages"] if chat_id else []
-            max_tokens = output_limit if output_limit is not None else -1
+            chat_id, error, max_tokens, duplicate = chats.begin_chat(
+                account, chat_id, content, request_id, fingerprint, charge=not action, regenerate=request.regenerate
+            )
+            if error:
+                await reject(ws, error)
+                return
+            if duplicate:
+                await replay(ws, generations, account_id, {"chat_id": chat_id, "fingerprint": fingerprint},
+                             fingerprint, request_id, request.queue_events)
+                return
         else:
-            chat_id = None
-            address = ws.client.host if ws.client else "unknown"
-            error = None
-            if ws.cookies.get(COOKIE) or request.chat_id:
-                error = "로그인 세션이 만료됐어요. 다시 로그인해 주세요."
-            elif not reserve_guest_request(address):
-                error = "게스트 채팅 한도에 도달했어요. 로그인하거나 잠시 뒤 다시 시도해 주세요."
-            messages = [
-                *(m.model_dump() for m in request.history),
-                {"role": "user", "content": request.content.strip()},
-            ]
             max_tokens = GUEST_MAX_TOKENS
-        if error:
-            await ws.send_json({"type": "error", "message": error})
+            if not action:
+                accepted, guest_retry_after = reserve_guest_request(address)
+                if not accepted:
+                    await reject(ws, "체험 채팅을 모두 사용했어요. 로그인하면 계속할 수 있어요.",
+                                 guest_retry_after=guest_retry_after)
+                    return
+
+        if action:
+            reply = usage_reply(action, account)
+            if chat_id:
+                chats.save_reply(chat_id, reply, replace=request.regenerate)
+            await ws.send_json({"type": "chat", "id": chat_id})
+            await ws.send_json({"type": "delta", "text": reply})
+            await ws.send_json({"type": "done"})
             await ws.close()
             return
-        generation = generations.start(account["id"] if account else None, chat_id, messages, max_tokens, model)
-        if not account:
-            guest_generation = generation
-        await ws.send_json({"type": "chat", "id": chat_id})
-        await subscribe(ws, generation)
+
+        messages.append({"role": "user", "content": content})
+        mode = request.mode or classify(content)
+        started = generations.start(
+            account_id, chat_id, address, request_id, messages, max_tokens, model, mode, request.regenerate
+        )
+        event = {"type": "chat", "id": chat_id}
+        if guest_retry_after:
+            event["guest_retry_after"] = guest_retry_after
+        await ws.send_json(event)
+        await subscribe(ws, started, request.queue_events)
     except (WebSocketDisconnect, OSError):
         pass
     except (ValidationError, ValueError, TimeoutError):
         await ws.close(1008)
+    except Exception:
+        logger.exception("Could not process the chat request")
+        await reject(ws, "요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요.", 1011)
     finally:
-        if guest_generation and guest_generation.terminal is None:
-            guest_generation.stop()
+        if started and not started.watchers and not started.disconnect_timer and not started.terminal:
+            started.stop()

@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.responses import JSONResponse
 
 from ..repositories import accounts
-from ..repositories import chats as chat_repository
+from ..services.usage import usage_snapshot
 from ..settings import COOKIE, SECURE_COOKIE, SESSION_SECONDS
 from .dependencies import require_origin
 from .schemas import Login
@@ -53,11 +53,6 @@ def me(request: Request):
         if request.cookies.get(COOKIE):
             response.delete_cookie(COOKIE, path="/api", secure=SECURE_COOKIE, httponly=True, samesite="strict")
         return response
-    daily_limit, max_tokens = accounts.effective_limits(account)
-    return {
-        "username": account["username"],
-        "role": account["role"],
-        "daily_limit": daily_limit,
-        "used": chat_repository.used_today(account["id"]) if daily_limit is not None else None,
-        "max_output_tokens": max_tokens,
-    }
+    response = JSONResponse(usage_snapshot(account))
+    response.headers["Cache-Control"] = "no-store"
+    return response

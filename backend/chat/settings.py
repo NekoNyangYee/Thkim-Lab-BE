@@ -1,18 +1,15 @@
 import os
 from pathlib import Path
 
+from typing import Literal
+
 from pydantic import AnyHttpUrl, BaseModel, Field, TypeAdapter
 
-LLM_URL = os.getenv("LLM_URL", "http://127.0.0.1:18090/v1").rstrip("/")
-LLM_MODEL = os.getenv("LLM_MODEL", "qwen3-1.7b")
+LLM_URL = os.getenv("LLM_URL", "http://127.0.0.1:18184/v1").rstrip("/")
+LLM_MODEL = os.getenv("LLM_MODEL", "neko-4b")
 ORIGINS = set(os.getenv("CHAT_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(","))
 SECURE_COOKIE = os.getenv("SECURE_COOKIE", "1") == "1"
 COOKIE = "neko_session"
-SYSTEM_PROMPT = (
-    "Your name is Neko 1 (네코 1), a local AI based on Qwen3-1.7B. "
-    "When asked who you are, identify yourself as Neko 1. "
-    "Reply in the user's language. /no_think"
-)
 
 
 class ChatModel(BaseModel):
@@ -23,6 +20,11 @@ class ChatModel(BaseModel):
     upstream_model: str = Field(min_length=1)
     system_prompt: str = ""
     disable_thinking: bool = False
+    provider: Literal["llamacpp", "openai-compatible"] = "openai-compatible"
+    context_size: int = Field(default=4096, ge=512)
+    max_output_tokens: int = Field(default=1024, gt=0)
+    temperature: float = Field(default=0.2, ge=0, le=2)
+    json_object: bool = False
 
 
 def load_models() -> dict[str, ChatModel]:
@@ -31,13 +33,15 @@ def load_models() -> dict[str, ChatModel]:
         models = TypeAdapter(list[ChatModel]).validate_json(configured)
     else:
         models = [ChatModel.model_validate({
-            "id": "neko-1",
-            "name": "Neko 1",
-            "description": "빠르고 가볍게 대화할 수 있어요.",
+            "id": os.getenv("LLM_PUBLIC_ID", "neko-4b"),
+            "name": os.getenv("LLM_DISPLAY_NAME", "Neko · Qwen3-4B"),
             "base_url": LLM_URL,
             "upstream_model": LLM_MODEL,
-            "system_prompt": SYSTEM_PROMPT,
-            "disable_thinking": True,
+            "provider": os.getenv("LLM_PROVIDER", "llamacpp"),
+            "context_size": os.getenv("LLM_CONTEXT_SIZE", "4096"),
+            "max_output_tokens": os.getenv("LLM_MAX_OUTPUT_TOKENS", "1024"),
+            "temperature": os.getenv("LLM_TEMPERATURE", "0.2"),
+            "json_object": os.getenv("LLM_JSON_OBJECT", "1"),
         })]
     by_id = {model.id: model for model in models}
     if not by_id or len(by_id) != len(models):
@@ -47,8 +51,12 @@ def load_models() -> dict[str, ChatModel]:
 
 CHAT_MODELS = load_models()
 DEFAULT_CHAT_MODEL = next(iter(CHAT_MODELS.values()))
+LLM_CONNECT_TIMEOUT_MS = max(1, int(os.getenv("LLM_CONNECT_TIMEOUT_MS", "10000")))
+LLM_REQUEST_TIMEOUT_MS = max(1, int(os.getenv("LLM_REQUEST_TIMEOUT_MS", "300000")))
+LLM_MAX_QUEUE = max(0, int(os.getenv("LLM_MAX_QUEUE", "4")))
+CHAT_ALLOW_GUESTS = os.getenv("CHAT_ALLOW_GUESTS", "1") == "1"
 
-GUEST_HOURLY_REQUESTS = int(os.getenv("GUEST_HOURLY_REQUESTS", "10"))
+GUEST_HOURLY_REQUESTS = int(os.getenv("GUEST_HOURLY_REQUESTS", "3"))
 GUEST_GLOBAL_HOURLY_REQUESTS = int(os.getenv("GUEST_GLOBAL_HOURLY_REQUESTS", "60"))
 GUEST_MAX_TOKENS = int(os.getenv("GUEST_MAX_TOKENS", "384"))
 STATIC_DIR = Path(os.getenv("STATIC_DIR", "/web"))

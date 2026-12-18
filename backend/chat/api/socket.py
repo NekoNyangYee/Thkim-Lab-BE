@@ -254,7 +254,7 @@ async def chat_socket(ws: WebSocket):
             event["guest_retry_after"] = guest_retry_after
         await ws.send_json(event)
         await subscribe(ws, started, request.queue_events)
-    except (WebSocketDisconnect, OSError):
+    except (WebSocketDisconnect, OSError, asyncio.CancelledError):
         pass
     except (ValidationError, ValueError, TimeoutError):
         await ws.close(1008)

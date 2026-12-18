@@ -13,7 +13,7 @@ api=http://127.0.0.1:18184
 fetch() { curl --noproxy '*' --fail --silent --show-error --max-time 20 "$@"; }
 fetch "$api/v1/models" | python3 -c '
 import json, sys
-assert any(model["id"] == "neko-4b" for model in json.load(sys.stdin)["data"]), "neko-4b is missing"
+assert any(model["id"] == "neko-4b" or "neko-4b" in model.get("aliases", []) for model in json.load(sys.stdin)["data"]), "neko-4b is missing"
 '
 fetch "$api/apply-template" -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"안녕"}]}' |

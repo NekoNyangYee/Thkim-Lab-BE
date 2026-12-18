@@ -26,6 +26,15 @@ class ChatModel(BaseModel):
     temperature: float = Field(default=0.2, ge=0, le=2)
     json_object: bool = False
     internal: bool = False
+    lora_adapter_id: int | None = Field(default=None, ge=0)
+    lora_adapter_path: str | None = None
+    lora_adapter_scale: float = Field(default=0, ge=0, le=2)
+
+    @property
+    def lora_parameters(self):
+        if self.lora_adapter_id is None:
+            return {}
+        return {"lora": [{"id": self.lora_adapter_id, "scale": self.lora_adapter_scale}]}
 
 
 def env_bool(name, default):
@@ -63,6 +72,10 @@ def load_models() -> dict[str, ChatModel]:
         raise ValueError("LLM_MODELS must contain models with unique IDs")
     docs_url = os.getenv("NEKO_DOCS_URL")
     if docs_url:
+        adapter_id = os.getenv("NEKO_DOCS_LORA_ID")
+        adapter_path = os.getenv("NEKO_DOCS_LORA_PATH")
+        if adapter_id is not None and not adapter_path:
+            raise ValueError("NEKO_DOCS_LORA_PATH is required with NEKO_DOCS_LORA_ID")
         docs = ChatModel(
             id="neko-docs", name="Neko Docs", description="한국어 업무 문서 작성",
             base_url=docs_url, upstream_model=os.getenv("NEKO_DOCS_MODEL", "docs08"),
@@ -70,7 +83,17 @@ def load_models() -> dict[str, ChatModel]:
             context_size=int(os.getenv("NEKO_DOCS_CONTEXT_SIZE", "4096")),
             max_output_tokens=int(os.getenv("NEKO_DOCS_MAX_OUTPUT_TOKENS", "768")),
             temperature=0, disable_thinking=env_bool("NEKO_ENGINE_DISABLE_THINKING", True),
+            lora_adapter_id=adapter_id, lora_adapter_path=adapter_path,
+            lora_adapter_scale=float(os.getenv("NEKO_DOCS_LORA_SCALE", "1")),
         )
+        if docs.lora_adapter_id is not None:
+            if docs.provider != "llamacpp" or docs.lora_adapter_scale <= 0:
+                raise ValueError("Docs08 LoRA requires llama.cpp and a positive adapter scale")
+            # A shared base model must explicitly bypass the document adapter on ordinary requests.
+            for model_id, model in by_id.items():
+                if model.base_url == docs.base_url and model.provider == "llamacpp" and model.lora_adapter_id is None:
+                    by_id[model_id] = model.model_copy(update={"lora_adapter_id": docs.lora_adapter_id,
+                                                               "lora_adapter_scale": 0})
         by_id[docs.id] = docs
         by_id["neko-docs-raw"] = docs.model_copy(update={"id": "neko-docs-raw", "name": "Neko Docs Raw", "internal": True})
     return by_id

@@ -64,6 +64,8 @@ class InferenceTest(unittest.IsolatedAsyncioTestCase):
     async def handle(self, request):
         if request.url.path.endswith("/models"):
             return httpx.Response(200, json={"data": [{"id": "docs08" if self.registered else "neko-4b"}]})
+        if request.url.path.endswith("/lora-adapters"):
+            return httpx.Response(200, json=[{"id": 0, "path": "/models/docs08-lora.gguf", "scale": 0}])
         payload = json.loads(request.content)
         self.calls.append(payload)
         answer, tokens = self.responses.pop(0)
@@ -105,6 +107,29 @@ class InferenceTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(docs.ModelUnavailable):
             await self.generate("제안서")
         self.assertFalse(self.calls)
+
+    async def test_shared_adapter(self):
+        self.responses = [("운영을 제안한다.", 10)]
+        model = self.model.model_copy(update={"lora_adapter_id": 0, "lora_adapter_path": "/models/docs08-lora.gguf",
+                                               "lora_adapter_scale": 1})
+        await self.generate("제안서", model=model)
+        self.assertEqual(self.calls[0]["lora"], [{"id": 0, "scale": 1}])
+
+    async def test_wrong_shared_adapter(self):
+        model = self.model.model_copy(update={"lora_adapter_id": 0, "lora_adapter_path": "/models/other.gguf",
+                                               "lora_adapter_scale": 1})
+        with self.assertRaises(docs.ModelUnavailable):
+            await self.generate("제안서", model=model)
+        self.assertFalse(self.calls)
+
+    def test_shared_model_settings(self):
+        with patch.object(settings, "LLM_URL", "http://docs.test/v1"), patch.dict("os.environ", {"LLM_PROVIDER": "llamacpp",
+                                      "NEKO_DOCS_URL": "http://docs.test/v1", "NEKO_DOCS_PROVIDER": "llamacpp",
+                                      "NEKO_DOCS_LORA_ID": "0", "NEKO_DOCS_LORA_PATH": "/models/docs08-lora.gguf"}):
+            models = settings.load_models()
+        self.assertEqual(models["neko-4b"].lora_parameters, {"lora": [{"id": 0, "scale": 0}]})
+        self.assertEqual(models["neko-docs"].lora_parameters, {"lora": [{"id": 0, "scale": 1}]})
+        self.assertEqual(models["neko-docs-raw"].lora_parameters, models["neko-docs"].lora_parameters)
 
     async def test_final_only(self):
         self.responses = [("1개월 추가한다.", 10), ("운영을 제안한다.", 10)]

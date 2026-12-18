@@ -162,6 +162,7 @@ async def stream_reply(messages, max_tokens, model, mode):
             "temperature": model.temperature,
             "stream": True,
             **provider.template,
+            **model.lora_parameters,
         }
         if mode == Mode.JSON and model.json_object:
             payload["response_format"] = {"type": "json_object"}

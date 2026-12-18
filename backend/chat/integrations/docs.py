@@ -22,8 +22,16 @@ async def require_registered(client, model):
     try:
         response = await client.get(str(model.base_url).rstrip("/") + "/models")
         response.raise_for_status()
-        if not any(item.get("id") == model.upstream_model for item in response.json()["data"]):
+        if not any(item.get("id") == model.upstream_model or model.upstream_model in (item.get("aliases") or [])
+                   for item in response.json()["data"]):
             raise ModelUnavailable
+        if model.lora_adapter_id is not None:
+            root = str(model.base_url).rstrip("/").removesuffix("/v1")
+            adapters = await client.get(root + "/lora-adapters")
+            adapters.raise_for_status()
+            if not any(item.get("id") == model.lora_adapter_id and item.get("path") == model.lora_adapter_path
+                       for item in adapters.json()):
+                raise ModelUnavailable
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         raise ModelUnavailable from exc
 
@@ -56,6 +64,9 @@ async def generate_docs(messages, max_tokens, model, mode, request_id=None):
     stats = {"request_id": request_id or uuid4().hex, "model": model.upstream_model,
              "engine_version": settings.NEKO_ENGINE_VERSION if enabled else None,
              "document_type": kinds[0], "attempts": [], "selected": None, "review": False}
+    if model.lora_adapter_id is not None:
+        stats["lora_adapter_id"] = model.lora_adapter_id
+        stats["lora_adapter_scale"] = model.lora_adapter_scale
     timeout = httpx.Timeout(settings.LLM_REQUEST_TIMEOUT_MS / 1000,
                             connect=settings.LLM_CONNECT_TIMEOUT_MS / 1000)
     candidates = []
@@ -89,7 +100,7 @@ async def generate_docs(messages, max_tokens, model, mode, request_id=None):
                 stats["attempts"].append(metrics)
                 payload = {"model": model.upstream_model, "messages": context, "max_tokens": budget,
                            "temperature": (model.temperature or 0.2) if settings.NEKO_ENGINE_DO_SAMPLE else 0,
-                           "stream": False, **provider.template}
+                           "stream": False, **provider.template, **model.lora_parameters}
                 payload["repetition_penalty"] = settings.NEKO_ENGINE_REPETITION_PENALTY
                 before = time.monotonic()
                 try:

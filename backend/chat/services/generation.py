@@ -3,7 +3,10 @@ import logging
 from collections import deque
 from contextlib import aclosing
 
+import httpx
+
 from ..integrations.llm import InputTooLong, OutputLimitReached, stream_reply
+from ..integrations.docs import ModelUnavailable, generate_docs
 from ..repositories import chats
 from ..settings import LLM_MAX_QUEUE, LLM_REQUEST_TIMEOUT_MS
 
@@ -138,10 +141,18 @@ class GenerationManager:
             if generation.stopping:
                 return
             async with asyncio.timeout(LLM_REQUEST_TIMEOUT_MS / 1000):
-                async with aclosing(stream_reply(messages, max_tokens, model, mode)) as upstream:
-                    async for delta in upstream:
-                        generation.text += delta
-                        generation.notify()
+                if model.id in {"neko-docs", "neko-docs-raw"}:
+                    candidate = await generate_docs(messages, max_tokens, model, mode, generation.request_id)
+                    generation.text = candidate.text
+                    truncated = candidate.truncated
+                    if truncated:
+                        result["truncated"] = True
+                    generation.notify()
+                else:
+                    async with aclosing(stream_reply(messages, max_tokens, model, mode)) as upstream:
+                        async for delta in upstream:
+                            generation.text += delta
+                            generation.notify()
             completed = True
         except OutputLimitReached:
             truncated = True
@@ -149,6 +160,14 @@ class GenerationManager:
             result["truncated"] = True
         except asyncio.CancelledError:
             pass
+        except ModelUnavailable:
+            result = {"type": "error", "message": "문서 모델이 추론 서버에 등록되어 있지 않거나 연결할 수 없어요."}
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            logger.warning("Model connection unavailable (model=%s request_id=%s)", model.id, generation.request_id)
+            result = {"type": "error", "message": "선택한 모델의 추론 서버에 연결하지 못했어요. 모델 서버 상태를 확인해 주세요."}
+        except (httpx.ReadTimeout, TimeoutError):
+            logger.warning("Model response timed out (model=%s request_id=%s)", model.id, generation.request_id)
+            result = {"type": "error", "message": "모델 응답 시간이 초과됐어요. 잠시 후 다시 시도해 주세요."}
         except InputTooLong:
             result = {"type": "error", "message": "입력이 모델의 문맥 한도를 넘었어요. 문서를 여러 부분으로 나눠 보내 주세요."}
         except Exception as exc:

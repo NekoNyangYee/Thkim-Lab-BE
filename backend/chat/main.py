@@ -9,6 +9,7 @@ from starlette.staticfiles import StaticFiles
 from .api import admin, auth, chats, socket
 from .repositories.database import connection, init_db
 from .services.generation import GenerationManager
+from .integrations.docs import available
 from .settings import CHAT_ALLOW_GUESTS, CHAT_MODELS, DEFAULT_CHAT_MODEL, GUEST_HOURLY_REQUESTS, STATIC_DIR
 
 
@@ -43,6 +44,7 @@ def create_app() -> FastAPI:
             "models": [
                 model.model_dump(include={"id", "name", "description"}, exclude_none=True)
                 for model in CHAT_MODELS.values()
+                if not model.internal and model.id != "neko-docs-raw" and (model.id != "neko-docs" or await available(model))
             ],
         }
 

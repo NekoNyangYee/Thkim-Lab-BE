@@ -84,6 +84,17 @@ FastAPI 컨테이너의 한도는 CPU 1코어, 메모리 512MiB입니다. llama.
 
 기본 모델은 `neko-4b`입니다. `LLM_MODELS`를 설정하면 배열의 첫 모델이 기본 모델이 되며 개별 모델에 `provider`, `base_url`, `upstream_model`, `context_size`, `max_output_tokens`, `temperature`, `json_object`, `system_prompt`, `disable_thinking`을 지정할 수 있습니다. 공개 모델 목록에는 표시 이름, 설명, 공개 ID만 포함됩니다.
 
+### Docs08 문서 모델
+
+- `NEKO_DOCS_URL`에 실제 Docs08이 등록된 OpenAI 호환 서버의 `/v1` 주소를 지정합니다. 모델 등록 ID는 `NEKO_DOCS_MODEL`(기본 `docs08`)로 지정합니다. 서버의 `GET /v1/models`에서 해당 ID를 확인한 경우에만 `neko-docs`를 공개합니다.
+- `neko-docs`는 NekoEngine02의 규칙 기반 분류, 문서별 프롬프트 및 예시, 후처리, 검증과 최대 한 번의 재생성을 적용합니다. `NEKO_ENGINE_ENABLED=false`는 같은 Docs08에 직접 요청합니다. 관리자만 API에서 내부 비교용 `neko-docs-raw`를 명시적으로 선택할 수 있습니다.
+- `NEKO_DOCS_PROVIDER`, `NEKO_DOCS_CONTEXT_SIZE`, `NEKO_DOCS_MAX_OUTPUT_TOKENS`는 추론 서버 설정에 맞춥니다. `NEKO_ENGINE_CAP_*`로 유형별 출력 상한을 조정합니다. 기존 계정별 출력 제한은 한 요청의 Docs08 생성 전체에서 공유합니다. 기존 일일 요청 횟수 제한도 그대로 적용됩니다.
+- 두 생성 결과는 서버에서 검증한 후 최종 한 건만 WebSocket에 전달합니다. `neko_engine` 구조화 로그에는 실제 모델 ID, 유형, 시간, 검증 오류 코드, 선택된 결과 번호와 각 호출의 입력·출력 토큰이 기록됩니다. 서버가 토큰 사용량을 반환하지 않거나 요청이 취소되면 보수적으로 추정하며 추정 여부를 기록합니다.
+- 모델 서버는 별도로 준비해야 합니다. Docs08은 Qwen/Qwen3-4B-Instruct-2507 기반 Docs06-S25 추가 LoRA 어댑터를 적용한 모델입니다. 서버 등록 ID가 실제 이 모델을 가리키는지 배포 전에 확인합니다. 현재 백엔드는 어댑터를 직접 로드하지 않습니다.
+- 기존 ZIP의 엔진 규칙과 예시를 기반으로 서버용 비동기 호출, 복합 유형 및 사용자 환경 제한을 적용했습니다. 원본의 조건부 이관 템플릿 대신 Docs08에서 이관 문안을 생성하며, 단일 사칙연산은 Decimal을 사용합니다. 규칙 기반 검증은 명시적 패턴과 JSON 스키마를 검사하며 임의의 문장에 대한 모든 의미적 사실까지 판정할 수 없습니다.
+
+독립적인 모의 추론 테스트는 `PYTHONPATH=backend python -m unittest discover -s backend/tests -p 'test_neko_engine.py'`로 실행할 수 있습니다.
+
 ### Qwen3-4B 전환
 
 - `LLM_PROVIDER=llamacpp`는 `/apply-template` 및 `/tokenize`로 문맥 길이를 계산합니다. `openai-compatible`은 해당 엔드포인트가 없는 서버용이며 보수적으로 UTF-8 바이트를 기준으로 예산을 잡습니다.

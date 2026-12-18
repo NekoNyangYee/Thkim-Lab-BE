@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request, Response, WebSocket
 from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
+from ..integrations.docs import available
 from ..repositories import accounts, chats
 from ..settings import (
     CHAT_ALLOW_GUESTS,
@@ -160,7 +161,7 @@ async def chat_socket(ws: WebSocket):
         model = CHAT_MODELS.get(request.model_id) if request.model_id else DEFAULT_CHAT_MODEL
         if model is None and request.model_id == "neko-1":
             model = DEFAULT_CHAT_MODEL
-        if model is None:
+        if model is None or ((model.internal or model.id == "neko-docs-raw") and (not account or account["role"] != "admin")):
             await reject(ws, "사용할 수 없는 모델이에요.", 1008)
             return
 
@@ -204,6 +205,14 @@ async def chat_socket(ws: WebSocket):
         if not action and generations.full():
             await reject(ws, "대기열이 가득 찼어요. 잠시 후 다시 시도해 주세요.")
             return
+        if not action and model.id in {"neko-docs", "neko-docs-raw"}:
+            if not await available(model):
+                await reject(ws, "문서 모델이 추론 서버에 등록되어 있지 않거나 연결할 수 없어요.")
+                return
+            # The registry lookup awaits network I/O, so recheck admission afterwards.
+            if generations.busy(account_id, address) or generations.full():
+                await reject(ws, "이미 처리 중인 요청이 있거나 대기열이 가득 찼어요.")
+                return
         guest_retry_after = 0
         if account:
             chat_id, error, max_tokens, duplicate = chats.begin_chat(

@@ -25,6 +25,21 @@ class ChatModel(BaseModel):
     max_output_tokens: int = Field(default=1024, gt=0)
     temperature: float = Field(default=0.2, ge=0, le=2)
     json_object: bool = False
+    internal: bool = False
+
+
+def env_bool(name, default):
+    return os.getenv(name, str(default)).lower() in {"1", "true", "yes", "on"}
+
+
+NEKO_ENGINE_ENABLED = env_bool("NEKO_ENGINE_ENABLED", True)
+NEKO_ENGINE_VERSION = os.getenv("NEKO_ENGINE_VERSION", "02")
+NEKO_ENGINE_MAX_RETRIES = min(1, max(0, int(os.getenv("NEKO_ENGINE_MAX_RETRIES", "1"))))
+NEKO_ENGINE_VALIDATION_ENABLED = env_bool("NEKO_ENGINE_VALIDATION_ENABLED", True)
+NEKO_ENGINE_POSTPROCESS_ENABLED = env_bool("NEKO_ENGINE_POSTPROCESS_ENABLED", True)
+NEKO_ENGINE_DEBUG = env_bool("NEKO_ENGINE_DEBUG", False)
+NEKO_ENGINE_DO_SAMPLE = env_bool("NEKO_ENGINE_DO_SAMPLE", False)
+NEKO_ENGINE_REPETITION_PENALTY = float(os.getenv("NEKO_ENGINE_REPETITION_PENALTY", "1.05"))
 
 
 def load_models() -> dict[str, ChatModel]:
@@ -46,6 +61,18 @@ def load_models() -> dict[str, ChatModel]:
     by_id = {model.id: model for model in models}
     if not by_id or len(by_id) != len(models):
         raise ValueError("LLM_MODELS must contain models with unique IDs")
+    docs_url = os.getenv("NEKO_DOCS_URL")
+    if docs_url:
+        docs = ChatModel(
+            id="neko-docs", name="Neko Docs", description="한국어 업무 문서 작성",
+            base_url=docs_url, upstream_model=os.getenv("NEKO_DOCS_MODEL", "docs08"),
+            provider=os.getenv("NEKO_DOCS_PROVIDER", "openai-compatible"),
+            context_size=int(os.getenv("NEKO_DOCS_CONTEXT_SIZE", "4096")),
+            max_output_tokens=int(os.getenv("NEKO_DOCS_MAX_OUTPUT_TOKENS", "768")),
+            temperature=0, disable_thinking=env_bool("NEKO_ENGINE_DISABLE_THINKING", True),
+        )
+        by_id[docs.id] = docs
+        by_id["neko-docs-raw"] = docs.model_copy(update={"id": "neko-docs-raw", "name": "Neko Docs Raw", "internal": True})
     return by_id
 
 

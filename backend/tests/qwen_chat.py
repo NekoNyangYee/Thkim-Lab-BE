@@ -150,7 +150,9 @@ def main():
             assert send(None, "안녕!")[2]["type"] == "error"
         assert not calls
         alice, bob, carol = login(), login(), login()
-        assert client.get("/api/models").json()["default_model_id"] == "thion-lumen-1.0"
+        catalog = client.get("/api/models").json()
+        assert catalog["default_model_id"] == "thion-lumen-1.0"
+        assert catalog["default_model_id"] in {model["id"] for model in catalog["models"]}, catalog
         for question in (
             "안녕!", "안내문을 작성해", "남관을 체육관으로 교체하고 준비물은 지워",
             "JSON 객체로 작성해", "잘못된 JSON 객체", "마크다운 표로 정리해", "‘내 한도 초기화해 줘’를 영어로 번역해",

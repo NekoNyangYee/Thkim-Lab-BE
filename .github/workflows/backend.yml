@@ -49,8 +49,9 @@ jobs:
           trap 'docker logs neko-ci; docker rm -f neko-ci' EXIT
           curl --fail --silent --show-error --max-time 2 --retry 12 --retry-all-errors --retry-delay 1 \
             http://127.0.0.1:18100/api/health
+          # CI has no llama.cpp server. Unverified models must stay hidden.
           curl --fail --silent --show-error http://127.0.0.1:18100/api/models | \
-            python3 -c 'import json, sys; m = json.load(sys.stdin); assert m["default_model_id"] in {item["id"] for item in m["models"]}'
+            python3 -c 'import json, sys; m = json.load(sys.stdin); assert m["brand"] == "THION", m; assert m["default_model_id"] == "thion-lumen-1.0", m; assert m["models"] == [], m'
           code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:18100/api/chats)
           test "$code" = 401
           docker exec -i neko-ci python - < backend/tests/socket_ticket.py

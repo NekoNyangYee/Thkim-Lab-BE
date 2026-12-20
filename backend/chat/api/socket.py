@@ -10,7 +10,8 @@ from fastapi import APIRouter, HTTPException, Request, Response, WebSocket
 from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect
 
-from ..integrations.docs import available
+from ..core.model_registry import MODEL_ALIASES, canonical_model_id
+from ..core.model_router import ModelUnavailable, resolve_available
 from ..repositories import accounts, chats
 from ..settings import (
     CHAT_ALLOW_GUESTS,
@@ -158,16 +159,19 @@ async def chat_socket(ws: WebSocket):
         if not account and (not CHAT_ALLOW_GUESTS or request.chat_id or request.regenerate):
             await reject(ws, "로그인이 필요해요.", 1008)
             return
-        model = CHAT_MODELS.get(request.model_id) if request.model_id else DEFAULT_CHAT_MODEL
-        if model is None and request.model_id == "neko-1":
-            model = DEFAULT_CHAT_MODEL
-        if model is None or ((model.internal or model.id == "neko-docs-raw") and (not account or account["role"] != "admin")):
+        account_id = account["id"] if account else None
+        chat_id = request.chat_id.hex if request.chat_id else None
+        chat = chats.load_chat(account_id, chat_id, context_limit=256) if chat_id else None
+        if chat_id and not chat:
+            await reject(ws, "대화를 찾을 수 없어요.")
+            return
+        selected_id = canonical_model_id(request.model_id or (chat or {}).get("model_id"))
+        model = CHAT_MODELS.get(selected_id) if selected_id else DEFAULT_CHAT_MODEL
+        if model is None or not model.allowed(account["role"] if account else None):
             await reject(ws, "사용할 수 없는 모델이에요.", 1008)
             return
 
-        account_id = account["id"] if account else None
         address = ws.client.host if ws.client else "unknown"
-        chat_id = request.chat_id.hex if request.chat_id else None
         request_id = request.request_id.hex if request.request_id else None
         fingerprint = hashlib.sha256(json.dumps(
             [chat_id, content, model.id, request.mode, request.regenerate], ensure_ascii=False
@@ -175,15 +179,18 @@ async def chat_socket(ws: WebSocket):
         if fingerprint:
             accepted = chats.accepted_request(account_id, request_id)
             if accepted:
+                # A request accepted before the rename may have an old model ID in its fingerprint.
+                aliases = [old for old, new in MODEL_ALIASES.items() if new == model.id]
+                for alias in aliases:
+                    legacy = hashlib.sha256(json.dumps([chat_id, content, alias, request.mode, request.regenerate], ensure_ascii=False).encode()).hexdigest()
+                    if accepted["fingerprint"] == legacy:
+                        fingerprint = legacy
+                        break
                 await replay(ws, generations, account_id, accepted, fingerprint, request_id, request.queue_events)
                 return
 
         messages = []
-        if chat_id:
-            chat = chats.load_chat(account_id, chat_id, context_limit=256)
-            if not chat:
-                await reject(ws, "대화를 찾을 수 없어요.")
-                return
+        if chat:
             messages = chat["messages"]
         elif not account:
             messages = [message.model_dump() for message in request.history]
@@ -205,9 +212,11 @@ async def chat_socket(ws: WebSocket):
         if not action and generations.full():
             await reject(ws, "대기열이 가득 찼어요. 잠시 후 다시 시도해 주세요.")
             return
-        if not action and model.id in {"neko-docs", "neko-docs-raw"}:
-            if not await available(model):
-                await reject(ws, "문서 모델이 추론 서버에 등록되어 있지 않거나 연결할 수 없어요.")
+        if not action:
+            try:
+                model = await resolve_available(model)
+            except ModelUnavailable:
+                await reject(ws, "모델이 추론 서버에 등록되어 있지 않거나 연결할 수 없어요.")
                 return
             # The registry lookup awaits network I/O, so recheck admission afterwards.
             if generations.busy(account_id, address) or generations.full():
@@ -216,7 +225,7 @@ async def chat_socket(ws: WebSocket):
         guest_retry_after = 0
         if account:
             chat_id, error, max_tokens, duplicate = chats.begin_chat(
-                account, chat_id, content, request_id, fingerprint, charge=not action, regenerate=request.regenerate
+                account, chat_id, content, request_id, fingerprint, charge=not action, regenerate=request.regenerate, model_id=model.id
             )
             if error:
                 await reject(ws, error)

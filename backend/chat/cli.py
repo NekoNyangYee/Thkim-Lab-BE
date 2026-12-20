@@ -6,7 +6,7 @@ from .repositories.database import init_db
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Issue a Neko 1 account")
+    parser = argparse.ArgumentParser(description="Issue a THION account")
     parser.add_argument("username")
     parser.add_argument("--role", choices=("admin", "user"), default="user")
     args = parser.parse_args()

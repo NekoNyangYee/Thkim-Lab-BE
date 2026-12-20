@@ -36,6 +36,12 @@ CREATE TABLE IF NOT EXISTS messages (
     FOREIGN KEY (chat_id) REFERENCES chats(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS chat_model_selection (
+    chat_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    model_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS daily_usage (
     account_id BIGINT UNSIGNED NOT NULL,
     day DATE NOT NULL,

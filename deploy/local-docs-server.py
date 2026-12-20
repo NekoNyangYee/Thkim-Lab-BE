@@ -57,6 +57,9 @@ def main():
                 self.send_json(200, {"object": "list", "data": [{"id": "docs08", "object": "model"}]})
             elif self.path == "/health":
                 self.send_json(200, {"status": "ok", "model": "docs08"})
+            elif self.path == "/props":
+                self.send_json(200, {"default_generation_settings": {"n_ctx": args.context_size},
+                                     "supports_streaming": False})
             else:
                 self.send_json(404, {"error": "not found"})
 

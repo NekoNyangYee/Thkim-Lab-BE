@@ -4,20 +4,24 @@ from uuid import uuid4
 
 from .accounts import effective_limits
 from .database import connection
+from ..core.model_registry import canonical_model_id
 
 SEOUL = timezone(timedelta(hours=9))
 
 
 def list_chats(account_id):
     with connection() as db:
-        return [dict(row) for row in db.execute(
-            "SELECT id, title, updated FROM chats WHERE account_id = %s ORDER BY updated DESC, id DESC", (account_id,)
-        )]
+        return [{**row, "model_id": canonical_model_id(row["model_id"])} for row in db.execute("""
+            SELECT c.id, c.title, c.updated, s.model_id FROM chats c
+            LEFT JOIN chat_model_selection s ON s.chat_id = c.id
+            WHERE c.account_id = %s ORDER BY c.updated DESC, c.id DESC
+        """, (account_id,))]
 
 
 def load_chat(account_id, chat_id, *, context_limit=None):
     with connection() as db:
-        chat = db.execute("SELECT id, title FROM chats WHERE account_id = %s AND id = %s", (account_id, chat_id)).fetchone()
+        chat = db.execute("""SELECT c.id, c.title, s.model_id FROM chats c
+            LEFT JOIN chat_model_selection s ON s.chat_id = c.id WHERE c.account_id = %s AND c.id = %s""", (account_id, chat_id)).fetchone()
         if chat is None:
             return None
         if context_limit is not None:
@@ -36,7 +40,20 @@ def load_chat(account_id, chat_id, *, context_limit=None):
             if row.pop("truncated", False):
                 row["truncated"] = True
             history.append(row)
-        return {**dict(chat), "messages": history}
+        return {**dict(chat), "model_id": canonical_model_id(chat["model_id"]), "messages": history}
+
+
+def save_model_selection(db, chat_id, model_id):
+    db.execute("""INSERT INTO chat_model_selection (chat_id, model_id) VALUES (%s, %s)
+                  ON DUPLICATE KEY UPDATE model_id = VALUES(model_id)""", (chat_id, model_id))
+
+
+def select_model(account_id, chat_id, model_id):
+    with connection() as db:
+        if not db.execute("SELECT id FROM chats WHERE id = %s AND account_id = %s FOR UPDATE", (chat_id, account_id)).fetchone():
+            return False
+        save_model_selection(db, chat_id, canonical_model_id(model_id))
+        return True
 
 
 def delete_chat(account_id, chat_id):
@@ -68,7 +85,7 @@ def accepted_request(account_id, request_id):
         """, (account_id, request_id)).fetchone()
 
 
-def begin_chat(account, chat_id, content, request_id=None, fingerprint=None, *, charge=True, regenerate=False):
+def begin_chat(account, chat_id, content, request_id=None, fingerprint=None, *, charge=True, regenerate=False, model_id=None):
     with connection() as db:
         account = db.execute("""
             SELECT id, role, daily_request_limit, output_token_limit FROM accounts
@@ -116,6 +133,8 @@ def begin_chat(account, chat_id, content, request_id=None, fingerprint=None, *, 
                        (chat_id, account["id"], title, now))
         else:
             db.execute("UPDATE chats SET updated = %s WHERE id = %s", (now, chat_id))
+        if model_id:
+            save_model_selection(db, chat_id, canonical_model_id(model_id))
         if not regenerate:
             db.execute("INSERT INTO messages(chat_id, role, content) VALUES (%s, 'user', %s)", (chat_id, content))
         if request_id:

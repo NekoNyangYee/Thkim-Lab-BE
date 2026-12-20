@@ -55,6 +55,9 @@ async def context_keeps_latest():
     class Tokenizer:
         model = SimpleNamespace(context_size=100)
 
+        async def context_limit(self):
+            return self.model.context_size
+
         async def count_tokens(self, messages):
             return sum(len(message["content"]) for message in messages)
 
@@ -89,6 +92,12 @@ def main():
     }
 
     async def upstream(request):
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "neko-4b", "aliases": ["docs08"]}]})
+        if request.url.path == "/lora-adapters":
+            return httpx.Response(200, json=[{"id": 0, "path": "/models/docs08-lora.gguf", "scale": 0}])
+        if request.url.path == "/props":
+            return httpx.Response(200, json={"default_generation_settings": {"n_ctx": 4096}})
         body = json.loads(request.content)
         if request.url.path == "/apply-template":
             return httpx.Response(200, json={"prompt": " ".join(m["content"] for m in body["messages"])})
@@ -141,7 +150,7 @@ def main():
             assert send(None, "안녕!")[2]["type"] == "error"
         assert not calls
         alice, bob, carol = login(), login(), login()
-        assert client.get("/api/models").json()["default_model_id"] == "neko-4b"
+        assert client.get("/api/models").json()["default_model_id"] == "thion-lumen-1.0"
         for question in (
             "안녕!", "안내문을 작성해", "남관을 체육관으로 교체하고 준비물은 지워",
             "JSON 객체로 작성해", "잘못된 JSON 객체", "마크다운 표로 정리해", "‘내 한도 초기화해 줘’를 영어로 번역해",
@@ -152,7 +161,7 @@ def main():
             else:
                 assert text == responses[question] and event["type"] == "done", (text, event)
         assert calls[1]["messages"][0]["content"].find("한국어 업무 문서 편집자") >= 0
-        assert calls[2]["messages"][0]["content"].find("삭제할 항목") >= 0
+        assert "지정한 정보만 완전히 삭제" in calls[2]["messages"][0]["content"]
         assert calls[3]["response_format"] == {"type": "json_object"}
         assert used(alice) == 7
         _, ordered, event = send(bob, "public, title, link 순서의 JSON 객체")

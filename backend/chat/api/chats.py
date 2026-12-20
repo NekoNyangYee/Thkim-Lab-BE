@@ -2,11 +2,35 @@ import asyncio
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
 
 from ..repositories import chats as chat_repository
+from ..core.model_registry import canonical_model_id
+from ..core.model_router import ModelUnavailable, resolve_available
+from ..settings import CHAT_MODELS
 from .dependencies import get_generations, require_account, require_origin
 
 router = APIRouter()
+
+
+class ModelSelection(BaseModel):
+    model_id: str = Field(min_length=1, max_length=64)
+
+
+@router.patch("/api/chats/{chat_id}/model")
+async def change_model(chat_id: UUID, data: ModelSelection, request: Request):
+    require_origin(request)
+    account = require_account(request)
+    model = CHAT_MODELS.get(canonical_model_id(data.model_id))
+    if not model or not model.allowed(account["role"]):
+        raise HTTPException(403, "사용할 수 없는 모델이에요.")
+    try:
+        await resolve_available(model)
+    except ModelUnavailable:
+        raise HTTPException(503, "모델을 사용할 수 없어요.") from None
+    if not chat_repository.select_model(account["id"], chat_id.hex, model.id):
+        raise HTTPException(404, "대화를 찾을 수 없어요.")
+    return {"model_id": model.id}
 
 
 @router.get("/api/chats")

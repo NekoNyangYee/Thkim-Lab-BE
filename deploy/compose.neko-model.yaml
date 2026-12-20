@@ -1,0 +1,60 @@
+# Prepared deployment definition for the existing Pi model. Use config --quiet
+# for validation; the current manually created container must be stopped before use.
+name: neko-model
+services:
+  inference:
+    image: ghcr.io/ggml-org/llama.cpp@sha256:d7bc6cb6d0c55b20fa7e61fc2dc1398190b89e8911b9cac146fe2aee7a9efcbe
+    pull_policy: never
+    container_name: neko-qwen4b
+    restart: unless-stopped
+    network_mode: bridge
+    cpus: 3.0
+    mem_limit: "${THION_MODEL_MEMORY_MIB:-${NEKO_MODEL_MEMORY_MIB:-5120}}m"
+    memswap_limit: "${THION_MODEL_MEMORY_MIB:-${NEKO_MODEL_MEMORY_MIB:-5120}}m"
+    oom_kill_disable: false
+    ports:
+      - "127.0.0.1:18184:8080/tcp"
+    volumes:
+      - type: bind
+        source: /home/thkim/neko4b-runtime/model.gguf
+        target: /models/neko.gguf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /home/thkim/neko4b-runtime/docs08-lora.gguf
+        target: /models/docs08-lora.gguf
+        read_only: true
+        bind:
+          create_host_path: false
+    labels:
+      neko.deploy: qwen4b-2507
+    entrypoint: ["/app/llama-server"]
+    command:
+      - -m
+      - /models/neko.gguf
+      - --alias
+      - neko-4b,docs08,thion-lumen-1.0,thion-quill-1.1
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - -c
+      - "4096"
+      - -np
+      - "1"
+      - -t
+      - "3"
+      - -b
+      - "${THION_MODEL_BATCH_SIZE:-${NEKO_MODEL_BATCH_SIZE:-256}}"
+      - -ub
+      - "${THION_MODEL_UBATCH_SIZE:-${NEKO_MODEL_UBATCH_SIZE:-128}}"
+      - --cache-ram
+      - "256"
+      - --cache-prompt
+      - --jinja
+      - --lora-scaled
+      - /models/docs08-lora.gguf:0
+      - --lora-init-without-apply
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/health"]

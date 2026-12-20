@@ -16,13 +16,13 @@ def main():
     admin_password = issue_account("panel-test-admin", "admin")
     output_limits = []
 
-    async def reply(messages, max_tokens, model, mode):
+    async def reply(messages, max_tokens, model, mode, cache_prompt=False):
         output_limits.append(max_tokens)
         yield "hello"
 
     with TestClient(app, headers={"Origin": ORIGIN}) as admin_client, patch(
         "chat.services.generation.stream_reply", reply,
-    ):
+    ), patch("chat.api.socket.resolve_available", side_effect=lambda model: model):
         def login(client, username, password):
             return client.post("/api/login", json={"username": username, "password": password})
 

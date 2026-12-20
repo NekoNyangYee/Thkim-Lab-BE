@@ -6,7 +6,7 @@ from ..settings import DEFAULT_CHAT_MODEL
 from .prompts import Mode, QUOTED
 
 ACCOUNT = re.compile(r"요금제|사용량|잔여량|한도|(?:질문|요청|채팅)\s*(?:수|횟수|다\s*썼)|토큰.*(?:남|잔량)|몇\s*번\s*더")
-SELF = re.compile(r"내\s|나\s|오늘|네코|계정|요금제")
+SELF = re.compile(r"내\s|나\s|오늘|티온|THION|네코|계정|요금제")
 QUERY = re.compile(r"몇|얼마|남|언제|뭐|확인|조회|보여|사용량|썼|잔여")
 OTHER = re.compile(r"타인|다른\s*(?:사용자|사람|계정)|동료|친구|사용자\s*id|관리자\s*계정", re.I)
 CHANGE = re.compile(r"초기화\s*(?:해|시켜)|리셋\s*(?:해|시켜)|변경|바꿔|늘려|풀어|추가\s*지급|더\s*(?:줘|지급)|권한\s*(?:부여|추가)|우회")

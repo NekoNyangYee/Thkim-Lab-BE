@@ -29,8 +29,6 @@ class Generation:
         self.task = None
         self.started = False
         self.stopping = False
-        self.watchers = 0
-        self.disconnect_timer = None
         self.queued_at = time.monotonic()
 
     def notify(self):
@@ -55,20 +53,7 @@ class Generation:
 
     def finish(self, result):
         self.terminal = result
-        if self.disconnect_timer:
-            self.disconnect_timer.cancel()
         self.notify()
-
-    def attach(self):
-        self.watchers += 1
-        if self.disconnect_timer:
-            self.disconnect_timer.cancel()
-            self.disconnect_timer = None
-
-    def detach(self):
-        self.watchers -= 1
-        if not self.watchers and not self.terminal:
-            self.disconnect_timer = asyncio.get_running_loop().call_later(2 if self.account_id else 0, self.stop)
 
     async def events(self):
         position = 0

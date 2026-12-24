@@ -79,7 +79,6 @@ async def forward_events(ws, generation, queue_events):
 
 
 async def subscribe(ws, generation, queue_events):
-    generation.attach()
     forward = asyncio.create_task(forward_events(ws, generation, queue_events))
     receive = asyncio.create_task(ws.receive())
     try:
@@ -90,7 +89,6 @@ async def subscribe(ws, generation, queue_events):
         elif receive.result()["type"] != "websocket.disconnect":
             await ws.close(1008)
     finally:
-        generation.detach()
         forward.cancel()
         receive.cancel()
         await asyncio.gather(forward, receive, return_exceptions=True)
@@ -271,5 +269,7 @@ async def chat_socket(ws: WebSocket):
         logger.exception("Could not process the chat request")
         await reject(ws, "요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요.", 1011)
     finally:
-        if started and not started.watchers and not started.disconnect_timer and not started.terminal:
+        # Saved jobs belong to the conversation and can be watched again.
+        # Guest jobs have no saved history or independent stop endpoint.
+        if started and started.account_id is None:
             started.stop()

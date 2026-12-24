@@ -217,10 +217,16 @@ def main():
         closed.clear()
         with websocket(alice) as first:
             first.send_json({"content": "긴 답변"})
-            assert first.receive_json()["type"] == "chat"
-            assert first.receive_json()["type"] == "delta"
-        assert closed.wait(4), "upstream was not closed after disconnect"
-        released.set()
+            saved_id = first.receive_json()["id"]
+            partial = first.receive_json()["text"]
+        assert not closed.wait(2.5), "saved generation stopped on disconnect"
+        with websocket(alice) as resumed:
+            resumed.send_json({"watch_chat_id": saved_id})
+            assert resumed.receive_json() == {"type": "delta", "text": partial}
+            released.set()
+            assert finish(resumed) == ("", {"type": "done"})
+        saved = client.get(f"/api/chats/{saved_id}", headers={"cookie": f"neko_session={alice}"}).json()
+        assert not saved["generating"] and saved["messages"][-1]["content"] == partial
 
         with patch.multiple(chat_api, CHAT_ALLOW_GUESTS=True, GUEST_HOURLY_REQUESTS=3, GUEST_GLOBAL_HOURLY_REQUESTS=60), patch.dict(
             chat_api.guest_requests, clear=True

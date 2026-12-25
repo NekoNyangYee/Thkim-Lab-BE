@@ -85,6 +85,23 @@ def accepted_request(account_id, request_id):
         """, (account_id, request_id)).fetchone()
 
 
+def charge_daily(db, account, daily_limit):
+    day = today()
+    db.execute("""
+        INSERT INTO daily_usage (account_id, day, requests) VALUES (%s, %s, 0)
+        ON DUPLICATE KEY UPDATE requests = requests
+    """, (account["id"], day))
+    usage = db.execute("""
+        SELECT requests FROM daily_usage WHERE account_id = %s AND day = %s FOR UPDATE
+    """, (account["id"], day)).fetchone()
+    if usage["requests"] >= daily_limit:
+        return False
+    db.execute("""
+        UPDATE daily_usage SET requests = requests + 1 WHERE account_id = %s AND day = %s
+    """, (account["id"], day))
+    return True
+
+
 def begin_chat(account, chat_id, content, request_id=None, fingerprint=None, *, charge=True, regenerate=False, model_id=None):
     with connection() as db:
         account = db.execute("""
@@ -111,20 +128,8 @@ def begin_chat(account, chat_id, content, request_id=None, fingerprint=None, *, 
             if not latest or latest["content"] != content:
                 return None, "다시 생성할 질문을 찾을 수 없어요.", None, False
         daily_limit, max_tokens = effective_limits(account)
-        if charge and daily_limit is not None:
-            day = today()
-            db.execute("""
-                INSERT INTO daily_usage (account_id, day, requests) VALUES (%s, %s, 0)
-                ON DUPLICATE KEY UPDATE requests = requests
-            """, (account["id"], day))
-            usage = db.execute("""
-                SELECT requests FROM daily_usage WHERE account_id = %s AND day = %s FOR UPDATE
-            """, (account["id"], day)).fetchone()
-            if usage["requests"] >= daily_limit:
-                return None, "오늘의 채팅 한도를 모두 사용했어요.", None, False
-            db.execute("""
-                UPDATE daily_usage SET requests = requests + 1 WHERE account_id = %s AND day = %s
-            """, (account["id"], day))
+        if charge and daily_limit is not None and not charge_daily(db, account, daily_limit):
+            return None, "오늘의 채팅 한도를 모두 사용했어요.", None, False
         now = time.time_ns()
         if chat_id is None:
             chat_id = uuid4().hex

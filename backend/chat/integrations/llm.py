@@ -282,3 +282,23 @@ async def stream_reply(messages, max_tokens, model, mode, cache_prompt=False):
             yield buffered
         if truncated:
             raise OutputLimitReached
+
+
+# Private sentinel cannot be selected through a chat mode string.
+OUTLINE = object()
+
+
+async def outline_stream(messages, budget, model, usage):
+    async with httpx.AsyncClient(timeout=120, trust_env=False, headers=model.request_headers) as client:
+        model = await require_registered(client, model)
+        provider = (LlamaCppProvider if model.provider == "llamacpp" else OpenAIProvider)(client, model)
+        if await provider.count_tokens(messages) + budget > await provider.context_limit():
+            raise InputTooLong
+        payload = dict(model=model.upstream_model, messages=messages, temperature=0, stream=True,
+                       max_tokens=budget, **provider.template, **model.lora_parameters)
+        if model.provider == "llamacpp":
+            payload.update(cache_prompt=False, repeat_penalty=1.05, stream_options={"include_usage": True})
+        async for part in sse_deltas(client, provider.url, payload, usage):
+            if part is None:
+                raise OutputLimitReached
+            yield part

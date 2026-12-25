@@ -157,6 +157,21 @@ def load_models():
     if QUILL in by_id and QUILL_RAW not in by_id:
         docs = by_id[QUILL]
         by_id[QUILL_RAW] = docs.model_copy(update={"id": QUILL_RAW, "name": PRODUCTS[QUILL_RAW][0], "description": PRODUCTS[QUILL_RAW][3], "engine": "raw", "engine_version": None, "internal": True, "visibility": "admin", "is_default": False})
+    # An additional adapter on the existing Quill base. Registration still
+    # requires the exact adapter path in llama.cpp on every availability check.
+    guide_path = os.getenv("THION_QUILL12_LORA_PATH")
+    guide_id = os.getenv("THION_GUIDE_MODEL")
+    source = by_id.get(QUILL)
+    if (guide_id and guide_id not in by_id and guide_path and source and source.enabled
+            and source.provider == "llamacpp" and source.lora_adapter_path
+            and all(m.lora_adapter_path != guide_path for m in by_id.values())):
+        by_id[guide_id] = ChatModel.model_validate({
+            **source.model_dump(), "id": guide_id, "name": "THION 1.2 Quill",
+            "family": "quill", "version": "1.2", "description": "GuideStudio manual outlines",
+            "engine": "raw", "is_default": False, "lora_adapter_id": None,
+            "lora_adapter_path": guide_path, "lora_adapter_scale": 1.0,
+            "disable_thinking": True, "temperature": 0,
+        })
     adapters = [m for m in by_id.values() if m.lora_adapter_path or m.lora_adapter_id is not None]
     for model_id, model in tuple(by_id.items()):
         if model.lora_adapter_id is not None and not model.lora_adapter_path:

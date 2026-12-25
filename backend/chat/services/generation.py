@@ -6,7 +6,7 @@ from contextlib import aclosing
 
 import httpx
 
-from ..integrations.llm import InputTooLong, OutputLimitReached, request_timeout_seconds, stream_reply
+from ..integrations.llm import OUTLINE, outline_stream, InputTooLong, OutputLimitReached, request_timeout_seconds, stream_reply
 from ..integrations.docs import ModelUnavailable, generate_docs
 from ..repositories import chats
 from ..settings import LLM_MAX_QUEUE, THION_ENGINE_ENABLED, THION_ENGINE_MAX_RETRIES
@@ -23,6 +23,7 @@ class Generation:
         self.request_id = request_id
         self.work = work
         self.text = ""
+        self.usage = {}
         self.terminal = None
         self.state = {"type": "queued", "position": 1}
         self.changed = asyncio.Event()
@@ -138,9 +139,14 @@ class GenerationManager:
             if generation.stopping:
                 return
             retries = THION_ENGINE_MAX_RETRIES if model.document_engine and THION_ENGINE_ENABLED else 0
-            timeout = request_timeout_seconds(model, messages, mode, max_tokens, retries)
+            timeout = 120 if mode is OUTLINE else request_timeout_seconds(model, messages, mode, max_tokens, retries)
             async with asyncio.timeout(timeout):
-                if model.buffered_document:
+                if mode is OUTLINE:
+                    async with aclosing(outline_stream(messages, max_tokens, model, generation.usage)) as upstream:
+                        async for delta in upstream:
+                            generation.text += delta
+                            generation.notify()
+                elif model.buffered_document:
                     candidate = await generate_docs(messages, max_tokens, model, mode, generation.request_id, cache_prompt)
                     if not candidate.used_upstream:
                         cache_scope = None

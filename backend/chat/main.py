@@ -6,7 +6,7 @@ from pymysql.err import InterfaceError, OperationalError
 from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles
 
-from .api import admin, auth, chats, socket
+from .api import admin, auth, chats, socket, guide
 from .repositories.database import connection, init_db
 from .services.generation import GenerationManager
 from .core.model_router import available_catalog
@@ -51,6 +51,7 @@ def create_app() -> FastAPI:
             "models": [model.public_metadata(default=default is not None and model.id == default.id) for model in visible],
         }
 
+    app.include_router(guide.router)
     app.include_router(auth.router)
     app.include_router(admin.router)
     app.include_router(chats.router)
